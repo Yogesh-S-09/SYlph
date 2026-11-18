@@ -37,3 +37,10 @@ include(":source:api")
 
 // Text-to-speech contracts (Android engine + Windows companion engine implement these)
 include(":tts:api")
+
+// Readers — one per InstallmentContent shape (text today; manga pages / video later)
+include(":reader:epub")
+
+// Text-to-speech engines and the Media3 playback service
+include(":tts:android")
+include(":playback")

@@ -26,12 +26,13 @@ import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
 import com.msy.sylph.settings.Appearance
 import com.msy.sylph.settings.AppearanceStore
+import com.msy.sylph.ui.listen.ListenScreen
 import com.msy.sylph.ui.settings.AppearanceScreen
 
 private enum class TopLevel(val label: String, val icon: ImageVector, val comingIn: String) {
     LIBRARY("Library", SylphIcons.Library, "Your library arrives in Phase 1: EPUB / TXT import, shelves and history."),
     BROWSE("Browse", SylphIcons.Browse, "Sources arrive in Phase 5: OPDS catalogues, then extensions for novels, manga and video."),
-    LISTEN("Listen", SylphIcons.Listen, "The TTS player arrives in Phase 2: background playback, media controls, sleep timer."),
+    LISTEN("Listen", SylphIcons.Listen, ""),
     MORE("More", SylphIcons.More, ""),
 }
 
@@ -61,6 +62,7 @@ fun SylphApp(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (current) {
                 TopLevel.MORE -> AppearanceScreen(appearance, store, onReplaySplash)
+                TopLevel.LISTEN -> ListenScreen()
                 else -> ComingSoon(current)
             }
         }

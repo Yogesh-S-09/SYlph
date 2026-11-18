@@ -32,6 +32,14 @@ object SylphIcons {
         "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z",
     )
 
+    // Transport controls
+    val Play: ImageVector = icon("Play", "M8,5v14l11,-7z")
+    val Pause: ImageVector = icon("Pause", "M6,19h4V5H6v14zM14,5v14h4V5h-4z")
+    val SkipNext: ImageVector = icon("SkipNext", "M6,18l8.5,-6L6,6v12zM16,6v12h2V6h-2z")
+    val SkipPrevious: ImageVector = icon("SkipPrevious", "M6,6h2v12H6zM9.5,12l8.5,6V6z")
+    val Stop: ImageVector = icon("Stop", "M6,6h12v12H6z")
+    val Add: ImageVector = icon("Add", "M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z")
+
     private fun icon(name: String, pathData: String): ImageVector =
         ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
             .addPath(PathParser().parsePathString(pathData).toNodes(), fill = SolidColor(Color.Black))

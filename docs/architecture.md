@@ -35,8 +35,14 @@ SYlph/
 ├── source/
 │   └── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
 │
-└── tts/
-    └── api            [JVM]    TtsEngine (FileTtsEngine | RemoteTtsEngine), TtsVoice, Utterance
+├── reader/
+│   └── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
+│
+├── tts/
+│   ├── api            [JVM]    TtsEngine (FileTtsEngine | RemoteTtsEngine), TtsVoice, Utterance
+│   └── android                 AndroidTtsEngine: android.speech.tts → WAV chunks
+│
+└── playback                    PlaybackService (Media3 session), SpeechFeeder, SpeechChunker, ListenHub/Controller
 ```
 
 Added as each phase needs them (create the module only when it gets real code):
@@ -45,10 +51,7 @@ Added as each phase needs them (create the module only when it gets real code):
 core/database        Room: entries, installments, progress, bookmarks, downloads   (Phase 1)
 core/preferences     DataStore (replaces app/settings/AppearanceStore)            (Phase 1)
 feature/library      Library tab                                                   (Phase 1)
-reader/epub          Readium-backed EPUB → InstallmentContent.Text                 (Phase 1)
 reader/text          Text reader UI: themes, fonts, TTS highlighting               (Phase 1)
-tts/android          FileTtsEngine on android.speech.tts                           (Phase 2)
-playback             Media3 session, chunk queue, ReadingPlaybackState owner       (Phase 2)
 sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion     (Phase 3)
 tts/windows          RemoteTtsEngine over the companion socket                     (Phase 4)
 source/local, source/opds, source/web                                              (Phase 5)
@@ -83,8 +86,13 @@ Respect each site's terms and copyright.
 Media3 owns playback, the media session, the queue and the position. Engines only
 produce speech:
 
-- `FileTtsEngine` (Android TTS) synthesises an `Utterance` (≈ one paragraph) to a WAV
-  file; the playback module queues a few chunks ahead to avoid gaps.
+- `FileTtsEngine` (Android TTS) synthesises an `Utterance` (≈ one paragraph, long ones cut
+  at sentences by `SpeechChunker`) to a WAV file; `SpeechFeeder` in `PlaybackService` stays
+  3 chunks ahead of the one playing, so there are no gaps and no wasted synthesis.
+- The UI submits a `ListenRequest` to the `ListenHub` and drives transport through a
+  Media3 `MediaController` (`ListenController`), so the app, notification, lock screen and
+  headset buttons all act on one session. The Application implements `PlaybackHost`
+  until Hilt arrives.
 - `RemoteTtsEngine` (Windows companion) speaks on the laptop and streams
   `RemoteSpeechEvent`s back.
 
@@ -115,7 +123,7 @@ with font size / orientation).
 
 ## Build
 
-- AGP 9.5 with built-in Kotlin 2.2.10, Gradle 9.6, compile/target SDK 37, min SDK 26, Java 17.
+- AGP 9.5 with built-in Kotlin 2.4.21 (Readium 3.4 needs 2.4+), core library desugaring, Gradle 9.6, compile/target SDK 37, min SDK 26, Java 17.
 - Shared Android/JVM config lives in `build-logic/convention`. New module:
 
   ```kotlin

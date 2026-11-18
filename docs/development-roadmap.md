@@ -11,12 +11,14 @@ Estimates assume one developer, roughly full-time. See `architecture.md` for mod
 - [x] Splash: system splash → animated, theme-aware in-app splash
 - [x] 11 app themes + System/Light/Dark + AMOLED, Mihon-style picker, contrast test
 
-## Phase 0 — technical proof of concept (2–3 days)
-- [ ] Evaluate Readium 3.x against AGP 9.5 / Kotlin 2.2 (pick version; add to catalog)
-- [ ] Import one EPUB, extract chapters → `InstallmentContent.Text`
-- [ ] Android TTS: synthesise a paragraph to a WAV chunk
-- [ ] Play chunks via Media3 with a MediaSession + notification
-- [ ] Windows: SMTC media-key event + title/artwork in the Windows 11 overlay
+## Done — Phase 0: technical proof of concept
+- [x] Readium 3.4.0 on AGP 9.5 — needs Kotlin 2.4 (project moved to 2.4.21) and core library desugaring
+- [x] Import an EPUB (`:reader:epub`), map its reading order to `Installment`s, HTML → `InstallmentContent.Text`
+- [x] Android TTS synthesises chunks to WAV (`:tts:android`, `AndroidTtsEngine`)
+- [x] Media3 `MediaSessionService` plays the chunks, 3 ahead of playback (`:playback`); media notification,
+      lock screen and headset keys work; cover art sent as bytes
+- [x] Listen tab: open EPUB → chapters → play / pause / skip / stop, reopens the last book
+- [ ] Windows SMTC media keys + overlay → moved to Phase 3 (needs the companion app)
 
 ## Phase 1 — local reader (1–2 weeks)
 Hilt, Room (`core/database`), DataStore (`core/preferences`), library, EPUB + TXT, reader UI, bookmarks, progress.
