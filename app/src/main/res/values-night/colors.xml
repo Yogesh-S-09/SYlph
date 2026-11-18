@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sylph brand, dark (AppTheme.SYLPH dark background / launcher badge navy). -->
+    <color name="splash_background">#FF141824</color>
+</resources>

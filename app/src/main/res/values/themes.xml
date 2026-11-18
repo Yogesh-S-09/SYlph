@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.SYlph" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- Matches the splash so there is no flash between system splash and Compose. -->
+        <item name="android:windowBackground">@color/splash_background</item>
+    </style>
+
+    <!-- System splash (Android 12+ native, core-splashscreen backport below that).
+         Colours follow light/dark only; the in-app splash then follows the chosen app theme. -->
+    <style name="Theme.SYlph.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/splash_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/sylph_splash_icon</item>
+        <item name="postSplashScreenTheme">@style/Theme.SYlph</item>
+    </style>
+</resources>

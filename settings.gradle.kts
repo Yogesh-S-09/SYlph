@@ -1,0 +1,39 @@
+pluginManagement {
+    includeBuild("build-logic")
+    repositories {
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+plugins {
+    id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "SYlph"
+
+// App shell
+include(":app")
+
+// Core — shared by every media kind (novel today; manga / anime / video later)
+include(":core:model")
+include(":core:designsystem")
+
+// Source framework — media-agnostic contracts every provider/extension implements
+include(":source:api")
+
+// Text-to-speech contracts (Android engine + Windows companion engine implement these)
+include(":tts:api")

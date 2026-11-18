@@ -1,0 +1,126 @@
+# Sylph — architecture
+
+Sylph starts as a **novel reader with TTS** (Phase 0–6 of the roadmap) and is built so
+that **manga (Mihon-style), anime (Aniyomi-style) and video streaming (CloudStream-style)**
+can be added later as new modules, without rewriting the library, sources, downloads or
+settings.
+
+## The rule that makes that possible
+
+Everything outside a reader/player is keyed on `MediaKind`, not on "novel".
+
+| Concept | Generic type (`:core:model`) | Novel | Manga | Anime / video |
+|---|---|---|---|---|
+| A title | `Entry` | novel | series | show / movie |
+| A part of it | `Installment` | chapter | chapter | episode |
+| Its payload | `InstallmentContent` | `Text(blocks)` | `Pages(images)` | `Streams(urls, subs)` |
+| Where it comes from | `Source` + capability | `TextContentSource` | `PageContentSource` | `StreamContentSource` |
+| Who renders it | feature module | `:reader:text` / `:reader:epub` | `:reader:manga` | `:player:video` |
+
+The library, history, downloads, updates, backup and Browse screens only see
+`Entry` / `Installment` / `Source`. Adding manga = add `MediaKind.MANGA` sources +
+`:reader:manga`. Nothing else changes.
+
+## Modules
+
+```
+SYlph/
+├── build-logic/convention      Gradle convention plugins (sylph.android.library, sylph.android.compose, sylph.jvm.library)
+├── app                         Shell: MainActivity, splash, top-level navigation, manual DI (→ Hilt in Phase 1)
+│
+├── core/
+│   ├── model          [JVM]    MediaKind, Entry, Installment, InstallmentContent, ReadingPlaybackState
+│   └── designsystem   [Compose] SylphTheme + 11 AppThemes, SylphLogo (animated, theme-tinted), icons
+│
+├── source/
+│   └── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
+│
+└── tts/
+    └── api            [JVM]    TtsEngine (FileTtsEngine | RemoteTtsEngine), TtsVoice, Utterance
+```
+
+Added as each phase needs them (create the module only when it gets real code):
+
+```
+core/database        Room: entries, installments, progress, bookmarks, downloads   (Phase 1)
+core/preferences     DataStore (replaces app/settings/AppearanceStore)            (Phase 1)
+feature/library      Library tab                                                   (Phase 1)
+reader/epub          Readium-backed EPUB → InstallmentContent.Text                 (Phase 1)
+reader/text          Text reader UI: themes, fonts, TTS highlighting               (Phase 1)
+tts/android          FileTtsEngine on android.speech.tts                           (Phase 2)
+playback             Media3 session, chunk queue, ReadingPlaybackState owner       (Phase 2)
+sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion     (Phase 3)
+tts/windows          RemoteTtsEngine over the companion socket                     (Phase 4)
+source/local, source/opds, source/web                                              (Phase 5)
+source/extension     Extension loader: API-version check, signature, isolation     (Phase 5+)
+--- later media kinds ---
+reader/manga         Pager / webtoon reader for InstallmentContent.Pages
+player/video         Media3 video player for InstallmentContent.Streams
+```
+
+### Dependency rules
+
+- `api` modules (`:source:api`, `:tts:api`, `:core:model`) are **pure Kotlin/JVM** —
+  no Android. Extensions compile against them only, and they can move to Kotlin
+  Multiplatform later.
+- Feature modules depend on `api` modules, never on each other or on implementations.
+- Only `:app` (later: a DI graph) knows concrete implementations.
+- `SOURCE_API_VERSION` gates extension loading; bump it on breaking contract changes.
+
+## Sources & extensions
+
+A source declares what it is (`kinds`) and what it can do by implementing capability
+interfaces. `NovelSource`, `MangaSource`, `VideoSource` are just convenience
+combinations. Built-in providers and installed extensions both register through
+`SourceFactory`, so they are indistinguishable to the rest of the app.
+
+Extensions will be separately installed, versioned packages loaded behind an
+API-version and signature check — not arbitrary code downloaded into the main process.
+Respect each site's terms and copyright.
+
+## TTS
+
+Media3 owns playback, the media session, the queue and the position. Engines only
+produce speech:
+
+- `FileTtsEngine` (Android TTS) synthesises an `Utterance` (≈ one paragraph) to a WAV
+  file; the playback module queues a few chunks ahead to avoid gaps.
+- `RemoteTtsEngine` (Windows companion) speaks on the laptop and streams
+  `RemoteSpeechEvent`s back.
+
+`ReadingPlaybackState` (entry, installment, `blockIndex`, `sentenceIndex`, status,
+engine) is the single source of truth for the reader highlight, the notification and
+the companion. Positions use `TextBlock.index`, never page numbers (page numbers change
+with font size / orientation).
+
+## Theming & brand
+
+- `AppTheme` enum: Sylph (brand), Dynamic (Material You, Android 12+), Tempest, Aurora,
+  Ember, Sakura, Verdant, Midnight, Sepia, Nord, Catppuccin.
+- Each theme is 4 colours per light/dark (`ThemePalette`); `deriveColorScheme` expands
+  them to a full Material 3 scheme. `ColorSchemeContrastTest` fails the build if any theme
+  drops below WCAG contrast minimums — add a theme, run the test.
+- `ThemeMode` (System / Light / Dark) and a pure-black AMOLED toggle apply on top of any theme.
+- Logo: a crimson Y with a sylph (wind-spirit serpent) weaving through it. The source of
+  truth is `docs/brand/generate_logo.py` (serpent design: tapered body, head, horns,
+  mane, whiskers, weave overlay) plus the Y / curl paths in `SylphLogoPaths.kt`.
+  `python docs/brand/generate_logo.py` writes the SVGs (`sylph-logo.svg`,
+  `sylph-icon-square.svg`), `SylphSerpentGeometry.kt` (used by the animated Compose
+  logo), the splash / monochrome / badge drawables and the adaptive launcher icon.
+  Render `app/src/main/ic_launcher-playstore.png` from `sylph-icon-square.svg`. Never
+  hand-edit generated files.
+- Splash: the system splash (light/dark navy) hands over to `SylphSplash`, which draws
+  the serpent head-to-tail in the **user's chosen theme**, then fades into the app.
+  Tap to skip; only on cold start.
+
+## Build
+
+- AGP 9.5 with built-in Kotlin 2.2.10, Gradle 9.6, compile/target SDK 37, min SDK 26, Java 17.
+- Shared Android/JVM config lives in `build-logic/convention`. New module:
+
+  ```kotlin
+  plugins { alias(libs.plugins.sylph.jvm.library) }      // contracts / models
+  plugins { alias(libs.plugins.sylph.android.library) }  // Android, no UI
+  plugins { alias(libs.plugins.sylph.android.compose) }  // Android + Compose UI
+  ```
+  then `include(":group:name")` in `settings.gradle.kts`. Namespace is derived from the path.
