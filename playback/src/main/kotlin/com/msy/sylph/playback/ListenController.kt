@@ -23,7 +23,7 @@ class ListenController(context: Context, private val hub: ListenHub) {
     val state: StateFlow<ListenState> get() = hub.state
 
     suspend fun play(request: ListenRequest) {
-        connect()
+        controller()
         hub.submit(request)
     }
 
@@ -52,7 +52,12 @@ class ListenController(context: Context, private val hub: ListenHub) {
         controller = null
     }
 
-    private suspend fun connect(): MediaController {
+    /** Connects (and so starts [PlaybackService]) if not connected yet. */
+    suspend fun connect() {
+        controller()
+    }
+
+    private suspend fun controller(): MediaController {
         controller?.takeIf { it.isConnected }?.let { return it }
         val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
         return MediaController.Builder(appContext, token).buildAsync().await().also { controller = it }

@@ -68,9 +68,25 @@ data class Utterance(
 )
 
 sealed interface SynthesisResult {
-    data class Success(val file: File, val durationMs: Long?) : SynthesisResult
+    /**
+     * @param wordTimings when each word starts in [file], if the engine reports it
+     *   (Android: `onRangeStart`). Empty means the caller should estimate.
+     */
+    data class Success(
+        val file: File,
+        val durationMs: Long?,
+        val wordTimings: List<WordTiming> = emptyList(),
+    ) : SynthesisResult
     data class Failure(val message: String, val cause: Throwable? = null) : SynthesisResult
 }
+
+/** A word (or other range) of an [Utterance]'s text and when it starts in the audio. */
+data class WordTiming(
+    /** Character range in [Utterance.text], end exclusive. */
+    val start: Int,
+    val end: Int,
+    val startMs: Long,
+)
 
 sealed interface RemoteSpeechEvent {
     val utteranceId: String

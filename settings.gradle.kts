@@ -31,6 +31,8 @@ include(":app")
 // Core — shared by every media kind (novel today; manga / anime / video later)
 include(":core:model")
 include(":core:designsystem")
+include(":core:database")
+include(":core:data")
 
 // Source framework — media-agnostic contracts every provider/extension implements
 include(":source:api")
@@ -44,3 +46,7 @@ include(":reader:epub")
 // Text-to-speech engines and the Media3 playback service
 include(":tts:android")
 include(":playback")
+
+// Features — one module per top-level area
+include(":feature:library")
+include(":feature:reader")

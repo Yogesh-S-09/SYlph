@@ -1,0 +1,11 @@
+plugins {
+    alias(libs.plugins.sylph.android.library)
+}
+
+dependencies {
+    api(project(":core:model"))
+    api(project(":core:database"))
+    api(project(":reader:epub"))
+    api(project(":playback"))
+    implementation(libs.kotlinx.coroutines.android)
+}

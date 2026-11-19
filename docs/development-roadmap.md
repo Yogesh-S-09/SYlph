@@ -20,11 +20,19 @@ Estimates assume one developer, roughly full-time. See `architecture.md` for mod
 - [x] Listen tab: open EPUB → chapters → play / pause / skip / stop, reopens the last book
 - [ ] Windows SMTC media keys + overlay → moved to Phase 3 (needs the companion app)
 
-## Phase 1 — local reader (1–2 weeks)
-Hilt, Room (`core/database`), DataStore (`core/preferences`), library, EPUB + TXT, reader UI, bookmarks, progress.
+## Done — Phase 1: local library and reader
+- [x] Room library (`core/database`, `core/data`): import several EPUBs at once, remove books
+- [x] Resume: chapter + paragraph + character, saved by reading and by listening
+- [x] History tab: chapters read / listened, grouped by day, remove or clear
+- [x] Book details: chapter seek bar, "go to chapter #", continue / listen, read markers
+- [x] Paginated e-reader: tap zones + swipe, immersive, header / footer, contents, chapter seek,
+      Paper / Sepia / Night / App themes, size, spacing, serif, justify
+- [x] Listening highlight: spoken sentence + animated word marker; pages follow the voice;
+      auto-continue to the next chapter; mini player on the home screen
+- [ ] TXT import, bookmarks, DataStore for preferences, DI framework (deferred; manual DI is enough so far)
 
 ## Phase 2 — Android TTS (1–2 weeks)
-`tts/android`, `playback` (Media3), chunk pre-generation, sentence highlight, background playback, voice/speed/pitch.
+Voice picker, speed / pitch, sleep timer, playback restore after process death, audio focus polish.
 
 ## Phase 3 — Windows companion (1–2 weeks)
 `sync/protocol`, QR pairing, authenticated WebSocket, media-key forwarding, metadata + artwork, state sync.

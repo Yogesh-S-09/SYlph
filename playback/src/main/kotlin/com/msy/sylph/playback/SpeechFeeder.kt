@@ -12,20 +12,23 @@ import com.msy.sylph.tts.api.EngineStatus
 import com.msy.sylph.tts.api.FileTtsEngine
 import com.msy.sylph.tts.api.SynthesisResult
 import com.msy.sylph.tts.api.Utterance
+import com.msy.sylph.tts.api.WordTiming
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * Turns a [ListenRequest] into a growing Media3 playlist: synthesises chunks in order,
- * staying [AHEAD] chunks in front of the one playing so there are no gaps and no wasted
- * work, and publishes [ListenState] on every player event.
+ * staying [AHEAD] chunks in front of the one playing, and publishes [ListenState] on every
+ * player event and every word change (for word-by-word highlighting).
  */
 internal class SpeechFeeder(
     context: Context,
@@ -40,12 +43,15 @@ internal class SpeechFeeder(
     private var handledId = 0L
     private var generation = 0
     private var job: Job? = null
+    private var ticker: Job? = null
     private var request: ListenRequest? = null
     private var chunks: List<SpeechChunk> = emptyList()
+    private var timings: Array<List<WordTiming>?> = emptyArray()
     private var synthesized = 0
     private var allQueued = false
     private var error: String? = null
     private var artwork: ByteArray? = null
+    private var wordIndex = -1
 
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -57,6 +63,7 @@ internal class SpeechFeeder(
                 return
             }
             deletePlayed()
+            wordIndex = currentWordIndex()
             publish()
         }
     }
@@ -71,10 +78,23 @@ internal class SpeechFeeder(
                 }
             }
         }
+        ticker = scope.launch {
+            while (isActive) {
+                if (player.isPlaying) {
+                    val w = currentWordIndex()
+                    if (w != wordIndex) {
+                        wordIndex = w
+                        publish()
+                    }
+                }
+                delay(TICK_MS)
+            }
+        }
     }
 
     fun release() {
         player.removeListener(listener)
+        ticker?.cancel()
         job?.cancel()
         engine.release()
         cacheDir.deleteRecursively()
@@ -84,9 +104,11 @@ internal class SpeechFeeder(
         job?.cancel()
         request = null
         chunks = emptyList()
+        timings = emptyArray()
         synthesized = 0
         allQueued = false
         error = null
+        wordIndex = -1
     }
 
     private fun load(r: ListenRequest) {
@@ -98,7 +120,10 @@ internal class SpeechFeeder(
 
         val gen = ++generation
         request = r
-        chunks = SpeechChunker.chunks(r.content.blocks).dropWhile { it.blockIndex < r.startBlock }
+        chunks = SpeechChunker.chunks(r.content.blocks).dropWhile {
+            it.blockIndex < r.startBlock || (it.blockIndex == r.startBlock && it.end <= r.startChar)
+        }
+        timings = arrayOfNulls(chunks.size)
         publish()
 
         job = scope.launch {
@@ -108,6 +133,11 @@ internal class SpeechFeeder(
             engine.initialize()
             (engine.status.value as? EngineStatus.Unavailable)?.let {
                 fail(it.reason)
+                return@launch
+            }
+            if (chunks.isEmpty()) {
+                allQueued = true
+                publish()
                 return@launch
             }
             for ((i, chunk) in chunks.withIndex()) {
@@ -127,7 +157,10 @@ internal class SpeechFeeder(
                         fail(result.message)
                         return@launch
                     }
-                    is SynthesisResult.Success -> enqueue(i, result.file, r)
+                    is SynthesisResult.Success -> {
+                        timings[i] = result.wordTimings.ifEmpty { estimateTimings(chunk.text, result.durationMs) }
+                        enqueue(i, result.file, r)
+                    }
                 }
             }
             allQueued = true
@@ -171,6 +204,24 @@ internal class SpeechFeeder(
         publish()
     }
 
+    private fun currentWordIndex(): Int {
+        val list = timings.getOrNull(player.currentMediaItemIndex) ?: return -1
+        val t = player.currentPosition
+        var lo = 0
+        var hi = list.lastIndex
+        var found = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (list[mid].startMs <= t) {
+                found = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        return found
+    }
+
     /** Delete audio more than one chunk behind the playing one (keeps "previous" working). */
     private fun deletePlayed() {
         val keepFrom = player.currentMediaItemIndex - 1
@@ -184,10 +235,12 @@ internal class SpeechFeeder(
         val r = request ?: return
         val index = player.currentMediaItemIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
         val chunk = chunks.getOrNull(index)
+        val word = timings.getOrNull(index)?.getOrNull(wordIndex)
         val generating = job?.isActive == true
         val status = when {
             error != null -> PlaybackStatus.STOPPED
-            player.mediaItemCount == 0 -> if (generating) PlaybackStatus.BUFFERING else PlaybackStatus.STOPPED
+            player.mediaItemCount == 0 ->
+                if (generating) PlaybackStatus.BUFFERING else if (allQueued) PlaybackStatus.COMPLETED else PlaybackStatus.STOPPED
             player.playbackState == Player.STATE_ENDED ->
                 if (allQueued) PlaybackStatus.COMPLETED else PlaybackStatus.BUFFERING
             player.isPlaying -> PlaybackStatus.PLAYING
@@ -198,6 +251,7 @@ internal class SpeechFeeder(
             ListenState(
                 entry = r.entry,
                 installment = r.installment,
+                installmentIndex = r.installmentIndex,
                 position = ReadingPlaybackState(
                     sourceId = r.entry.sourceId,
                     entryKey = r.entry.key,
@@ -210,6 +264,10 @@ internal class SpeechFeeder(
                     pitch = r.pitch,
                 ),
                 currentText = chunk?.text,
+                chunkStart = chunk?.start ?: -1,
+                chunkEnd = chunk?.end ?: -1,
+                wordStart = if (chunk != null && word != null) chunk.start + word.start else -1,
+                wordEnd = if (chunk != null && word != null) chunk.start + word.end else -1,
                 synthesized = synthesized,
                 totalChunks = chunks.size,
                 error = error,
@@ -219,5 +277,24 @@ internal class SpeechFeeder(
 
     private companion object {
         const val AHEAD = 3
+        const val TICK_MS = 40L
+    }
+}
+
+/**
+ * Fallback when the engine reports no ranges: spread the words over the audio in
+ * proportion to their length (plus a little for the gap after each word).
+ */
+internal fun estimateTimings(text: String, durationMs: Long?): List<WordTiming> {
+    if (durationMs == null || durationMs <= 0) return emptyList()
+    val words = Regex("\\S+").findAll(text).toList()
+    if (words.isEmpty()) return emptyList()
+    val weights = words.map { it.value.length + 2 }
+    val total = weights.sum().toDouble()
+    var acc = 0
+    return words.mapIndexed { i, m ->
+        val start = (acc / total * durationMs).toLong()
+        acc += weights[i]
+        WordTiming(m.range.first, m.range.last + 1, start)
     }
 }

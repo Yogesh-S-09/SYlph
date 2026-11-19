@@ -11,6 +11,7 @@ import com.msy.sylph.tts.api.FileTtsEngine
 import com.msy.sylph.tts.api.SynthesisResult
 import com.msy.sylph.tts.api.TtsVoice
 import com.msy.sylph.tts.api.Utterance
+import com.msy.sylph.tts.api.WordTiming
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -49,10 +50,22 @@ class AndroidTtsEngine(
     private val initLock = Mutex()
     private val synthLock = Mutex()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val sampleRates = ConcurrentHashMap<String, Int>()
+    private val ranges = ConcurrentHashMap<String, MutableList<IntArray>>()
     private val sequence = AtomicLong()
 
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String) = Unit
+
+        override fun onBeginSynthesis(utteranceId: String, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
+            sampleRates[utteranceId] = sampleRateInHz
+        }
+
+        /** For synthesizeToFile, [frame] is where this range starts in the written audio. */
+        override fun onRangeStart(utteranceId: String, start: Int, end: Int, frame: Int) {
+            ranges.getOrPut(utteranceId) { java.util.Collections.synchronizedList(mutableListOf()) }
+                .add(intArrayOf(start, end, frame))
+        }
         override fun onDone(utteranceId: String) {
             pending.remove(utteranceId)?.complete(Unit)
         }
@@ -117,15 +130,25 @@ class AndroidTtsEngine(
             }
             try {
                 withTimeout(SYNTH_TIMEOUT_BASE_MS + utterance.text.length * SYNTH_TIMEOUT_PER_CHAR_MS) { done.await() }
-                SynthesisResult.Success(output, wavDurationMs(output))
+                SynthesisResult.Success(output, wavDurationMs(output), wordTimings(id, utterance.text.length))
             } catch (e: TimeoutCancellationException) {
                 pending.remove(id)
                 engine.stop()
                 SynthesisResult.Failure("Speech synthesis timed out", e)
             } catch (e: IllegalStateException) {
                 SynthesisResult.Failure(e.message ?: "Speech synthesis failed", e)
+            } finally {
+                sampleRates.remove(id)
+                ranges.remove(id)
             }
         }
+    }
+
+    private fun wordTimings(id: String, textLength: Int): List<WordTiming> {
+        val rate = sampleRates[id]?.takeIf { it > 0 } ?: return emptyList()
+        val list = ranges[id] ?: return emptyList()
+        val raw = synchronized(list) { list.map { it.copyOf() } }
+        return decodeRanges(raw, textLength, rate)
     }
 
     override fun release() {

@@ -26,11 +26,17 @@ The library, history, downloads, updates, backup and Browse screens only see
 ```
 SYlph/
 ├── build-logic/convention      Gradle convention plugins (sylph.android.library, sylph.android.compose, sylph.jvm.library)
-├── app                         Shell: MainActivity, splash, top-level navigation, manual DI (→ Hilt in Phase 1)
+├── app                         Shell: splash, Navigation 3 (Home tabs → Details → Reader), mini player, manual DI
 │
 ├── core/
 │   ├── model          [JVM]    MediaKind, Entry, Installment, InstallmentContent, ReadingPlaybackState
-│   └── designsystem   [Compose] SylphTheme + 11 AppThemes, SylphLogo (animated, theme-tinted), icons
+│   ├── designsystem   [Compose] SylphTheme + 11 AppThemes, SylphLogo, icons, BookCover
+│   ├── database                Room: books, progress (chapter/block/char), history (book × chapter)
+│   └── data                    LibraryRepository (import, open/cache, progress, history), ListeningSession
+│
+├── feature/
+│   ├── library        [Compose] Library grid, History, Book details (chapter seek bar, go to chapter #)
+│   └── reader         [Compose] Paginated reader, sentence + word highlight, reader settings
 │
 ├── source/
 │   └── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
@@ -48,10 +54,8 @@ SYlph/
 Added as each phase needs them (create the module only when it gets real code):
 
 ```
-core/database        Room: entries, installments, progress, bookmarks, downloads   (Phase 1)
-core/preferences     DataStore (replaces app/settings/AppearanceStore)            (Phase 1)
-feature/library      Library tab                                                   (Phase 1)
-reader/text          Text reader UI: themes, fonts, TTS highlighting               (Phase 1)
+core/preferences     DataStore (replaces AppearanceStore / ReaderSettingsStore)
+reader/txt           Plain-text import → InstallmentContent.Text
 sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion     (Phase 3)
 tts/windows          RemoteTtsEngine over the companion socket                     (Phase 4)
 source/local, source/opds, source/web                                              (Phase 5)
@@ -100,6 +104,36 @@ produce speech:
 engine) is the single source of truth for the reader highlight, the notification and
 the companion. Positions use `TextBlock.index`, never page numbers (page numbers change
 with font size / orientation).
+
+## Library, progress and history
+
+- A book is keyed by its stored file path (`Entry.key`). `progress` holds one resume point
+  per book — chapter, `TextBlock.index` and character offset — so it survives font,
+  size and orientation changes. `history` has one row per (book, chapter), refreshed on
+  every visit and tagged READ or LISTEN.
+- The reader saves progress when a page is shown (debounced); `ListeningSession` saves it
+  as speech moves from chunk to chunk and continues into the next chapter when one ends.
+- `LibraryRepository` caches the last 3 opened books and 8 parsed chapters, shared by the
+  details page, reader and listening session.
+
+## Reader
+
+- `paginate()` measures each block with a `TextMeasurer` off the main thread using the
+  exact `ReaderTypography` the page draws with, and cuts paragraphs at line boundaries.
+  Positions are (block, char), so re-paginating (font size, theme, listening bar) keeps
+  the place.
+- Word timing comes from `onRangeStart` during `synthesizeToFile`: the frame offset of each
+  word in the WAV. Google Speech Services reports `(frame, start, end)` instead of the
+  documented `(start, end, frame)`; `decodeRanges` detects the order. Engines without
+  ranges fall back to timings estimated from word length (`estimateTimings`).
+- Pagination is asynchronous, so each result is tagged with its chapter and layout and only
+  used when it matches what is on screen (using a stale result crashed chapter changes).
+- Reader settings follow Mihon's reader sheet: Text / Display / Navigation tabs. Tap-zone
+  layouts (`TapZones`: L shaped, Kindle-ish, Edge, Right and left, Disabled) with
+  horizontal / vertical inversion and a coloured zone map, volume keys, fullscreen with
+  the reader's own clock (top-left) and battery (top-right), page number, keep screen on.
+- `SpeechChunk` is an exact slice of its block, so word ranges map straight onto the page.
+  Highlight rectangles use `getHorizontalPosition` (justification-aware).
 
 ## Theming & brand
 

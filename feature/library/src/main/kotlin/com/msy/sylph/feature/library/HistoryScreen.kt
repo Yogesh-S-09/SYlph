@@ -1,0 +1,172 @@
+package com.msy.sylph.feature.library
+
+import android.text.format.DateFormat
+import android.text.format.DateUtils
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.msy.sylph.core.data.HistoryItem
+import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.data.VisitMode
+import com.msy.sylph.core.designsystem.component.BookCover
+import com.msy.sylph.core.designsystem.icon.SylphIcons
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
+    val items: StateFlow<List<HistoryItem>?> =
+        repo.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun remove(item: HistoryItem) {
+        viewModelScope.launch { repo.removeHistory(item.bookKey, item.chapterIndex) }
+    }
+
+    fun clear() {
+        viewModelScope.launch { repo.clearHistory() }
+    }
+}
+
+/** Chapters read or listened to, newest first, grouped by day. Tap to jump back in. */
+@Composable
+fun HistoryScreen(
+    repo: LibraryRepository,
+    onOpen: (bookKey: String, chapterIndex: Int) -> Unit,
+) {
+    val vm: HistoryViewModel = viewModel { HistoryViewModel(repo) }
+    val items by vm.items.collectAsStateWithLifecycle()
+    var confirmClear by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    val list = items
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("History", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
+            if (!list.isNullOrEmpty()) TextButton(onClick = { confirmClear = true }) { Text("Clear all") }
+        }
+        when {
+            list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            list.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), Alignment.Center) {
+                Text(
+                    "Chapters you read or listen to show up here.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            else -> LazyColumn(Modifier.fillMaxSize()) {
+                list.groupBy { dayLabel(it.visitedAt) }.forEach { (day, rows) ->
+                    item(key = "day-$day") {
+                        Text(
+                            day,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+                        )
+                    }
+                    items(rows, key = { "${it.bookKey}#${it.chapterIndex}" }) { item ->
+                        HistoryRow(
+                            item,
+                            time = DateFormat.getTimeFormat(context).format(item.visitedAt),
+                            onClick = { onOpen(item.bookKey, item.chapterIndex) },
+                            onRemove = { vm.remove(item) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear history?") },
+            text = { Text("Your reading positions are kept; only this list is cleared.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.clear()
+                    confirmClear = false
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onRemove: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BookCover(item.coverPath, item.bookTitle, Modifier.width(44.dp).aspectRatio(2f / 3f), corner = 4.dp)
+        Column(Modifier.weight(1f)) {
+            Text(item.bookTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "Ch ${item.chapterIndex + 1} · ${item.chapterTitle}",
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(
+                    if (item.mode == VisitMode.LISTEN) SylphIcons.Listen else SylphIcons.Read,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    (if (item.mode == VisitMode.LISTEN) "Listened" else "Read") + " · $time",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        IconButton(onClick = onRemove) {
+            Icon(SylphIcons.Delete, contentDescription = "Remove from history", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private fun dayLabel(at: Long): String = when {
+    DateUtils.isToday(at) -> "Today"
+    DateUtils.isToday(at + DateUtils.DAY_IN_MILLIS) -> "Yesterday"
+    else -> DateFormat.format("EEE, d MMM yyyy", at).toString()
+}
