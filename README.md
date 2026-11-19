@@ -1,2 +1,124 @@
-# SYlph
-A cross-device reading platform with integrated TTS, media synchronization, and source extensions.
+<p align="center">
+  <img src="docs/brand/sylph-logo.svg" width="128" alt="Sylph logo" />
+</p>
+
+<h1 align="center">Sylph</h1>
+
+<p align="center">
+  An Android e-reader that reads your books aloud — with the spoken sentence and word
+  highlighted on the page as you listen.
+</p>
+
+<p align="center">
+  <b>v0.1 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
+</p>
+
+---
+
+## Screenshots
+
+| Library | Book details | Reader |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/library.png" width="240" /> | <img src="docs/screenshots/details.png" width="240" /> | <img src="docs/screenshots/reader.png" width="240" /> |
+| **Listening** | **Reader settings** | **History** |
+| <img src="docs/screenshots/listening.png" width="240" /> | <img src="docs/screenshots/tap-zones.png" width="240" /> | <img src="docs/screenshots/history.png" width="240" /> |
+
+## Features
+
+### Library
+- Import **several EPUBs at once**; covers, titles and authors are read from the book.
+- **Resume** exactly where you stopped — chapter, paragraph and character — whether you were
+  reading or listening. A *Continue reading* card takes you straight back.
+- **History** of every chapter read or listened to, grouped by day.
+- **Book details** with a chapter seek bar, *go to chapter #*, and read / listening markers.
+
+### Reader
+- Real **pages** like an e-reader, not a scrolling web view: justified serif text, running
+  chapter title, page and book progress.
+- **Fullscreen** with the reader's own status line: **time top-left, battery top-right**.
+- **Tap zones** like Mihon — L shaped, Kindle-ish, Edge, Right and left or Disabled — with
+  horizontal / vertical inversion and a coloured zone map when you change them.
+- Swipe or **volume keys** to turn pages; chapters flow into each other.
+- Paper, Sepia, Night or App colours; font size, line spacing, serif / sans, justify.
+
+### Listening
+- Reads chapters aloud with your device's **text-to-speech** voice, in the background, with
+  a media notification, lock-screen and headset controls.
+- **Highlights the sentence being spoken and the current word**, using the timing reported
+  by the speech engine, and **turns pages with the voice**.
+- Start listening from any page; continues into the next chapter automatically.
+
+### Look and feel
+- 11 app themes (plus Material You on Android 12+), light / dark / system and pure-black AMOLED.
+- Animated splash and an adaptive, themed launcher icon.
+
+## Install
+
+1. Download `Sylph-0.1.apk` from the [v0.1 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.1).
+2. Open it on your phone and allow installing from that source when Android asks.
+
+> **v0.1 is a preview build signed with a debug key.** A later release will use a permanent
+> signing key; installing that one will require uninstalling this preview first (your
+> library would need to be re-imported).
+
+Text-to-speech uses the engine installed on your phone (usually *Speech Services by
+Google*). Install or update it from the Play Store if listening reports that no engine is
+available.
+
+## Build from source
+
+Requirements: Android Studio (2026.x or newer, bundled JDK) and Android SDK 37.
+
+```bash
+git clone https://github.com/Yogesh-S-09/SYlph.git
+cd SYlph
+./gradlew assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest    # unit tests
+```
+
+Or open the folder in Android Studio, pick a device and press **Run**.
+
+The Gradle daemon runs on JDK 25 (Android Studio's bundled runtime). If Gradle tries to
+download a JDK and fails, point it at Android Studio's runtime in
+`~/.gradle/gradle.properties`:
+
+```properties
+org.gradle.java.installations.paths=C:/Program Files/Android/Android Studio/jbr
+org.gradle.java.installations.auto-download=false
+```
+
+## Project structure
+
+Sylph is built to grow beyond novels: everything outside the readers is keyed on a
+media-agnostic model (`Entry`, `Installment`, `InstallmentContent`), so manga and video
+can be added as new modules later.
+
+```
+app/                 Shell: navigation, splash, mini player
+core/model           Media-agnostic model (JVM)
+core/designsystem    Themes, logo, icons, shared components
+core/database        Room: books, progress, history
+core/data            Library repository, listening session
+feature/library      Library, history, book details
+feature/reader       Paginated reader, highlighting, reader settings
+reader/epub          Readium-based EPUB import
+tts/api, tts/android Speech engine contracts and the Android engine
+playback             Media3 session that plays synthesised speech
+source/api           Source / extension contracts (for later online sources)
+```
+
+More detail: [docs/architecture.md](docs/architecture.md).
+
+## Roadmap
+
+- [x] **0.1** — local EPUB library, paginated reader, listening with sentence and word highlight
+- [ ] Voice, speed and pitch picker, sleep timer, bookmarks, TXT import
+- [ ] Windows companion: media keys, now-playing overlay, speech from the PC
+- [ ] Online sources: OPDS catalogues, then extensions
+- [ ] Manga reader and video player
+
+See [docs/development-roadmap.md](docs/development-roadmap.md).
+
+## License
+
+[Apache License 2.0](LICENSE)
