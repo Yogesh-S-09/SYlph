@@ -29,6 +29,7 @@ import kotlin.math.abs
 internal fun HighlightedText(
     text: String,
     style: TextStyle,
+    maxLines: Int = Int.MAX_VALUE,
     sentence: IntRange?,
     word: IntRange?,
     sentenceColor: Color,
@@ -53,6 +54,7 @@ internal fun HighlightedText(
     BasicText(
         text = text,
         style = style,
+        maxLines = maxLines,
         onTextLayout = { layout = it },
         modifier = Modifier
             .fillMaxWidth()

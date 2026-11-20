@@ -34,6 +34,17 @@ data class BookProgress(
     val chapterFraction: Float,
 )
 
+/** Reading state of one chapter. */
+data class ChapterProgress(
+    val chapterIndex: Int,
+    /** Where the chapter was left; opening the chapter resumes here. */
+    val blockIndex: Int,
+    val charOffset: Int,
+    /** Furthest point reached, 0..1. */
+    val furthest: Float,
+    val read: Boolean,
+)
+
 enum class VisitMode { READ, LISTEN }
 
 data class HistoryItem(

@@ -111,6 +111,10 @@ with font size / orientation).
   per book — chapter, `TextBlock.index` and character offset — so it survives font,
   size and orientation changes. `history` has one row per (book, chapter), refreshed on
   every visit and tagged READ or LISTEN.
+- `chapter_progress` (DB v2, auto-migrated from v1) keeps one row per (book, chapter): the
+  position to resume that chapter, the furthest point reached and a read flag (last page
+  reached, or the chapter finished by voice). Opening a chapter resumes inside it unless
+  it is finished.
 - The reader saves progress when a page is shown (debounced); `ListeningSession` saves it
   as speech moves from chunk to chunk and continues into the next chapter when one ends.
 - `LibraryRepository` caches the last 3 opened books and 8 parsed chapters, shared by the
@@ -134,6 +138,14 @@ with font size / orientation).
   the reader's own clock (top-left) and battery (top-right), page number, keep screen on.
 - `SpeechChunk` is an exact slice of its block, so word ranges map straight onto the page.
   Highlight rectangles use `getHorizontalPosition` (justification-aware).
+
+## Listening shortcuts
+
+`ListenShortcutActivity` is the target of the static "Continue listening" launcher shortcut
+and of per-book pinned shortcuts (`ListenShortcuts.pin`). It shows a small floating
+"starting" card until speech is actually playing: a media service may only enter the
+foreground while the app is visible, and without a visible window the app is frozen before
+the first sentence is synthesised. If that book is already playing, it toggles pause.
 
 ## Theming & brand
 

@@ -13,4 +13,13 @@
         <item name="windowSplashScreenAnimatedIcon">@drawable/sylph_splash_icon</item>
         <item name="postSplashScreenTheme">@style/Theme.SYlph</item>
     </style>
+
+    <!-- "Listen" shortcut: a small floating card at the bottom, no dim, home screen stays usable. -->
+    <style name="Theme.SYlph.ShortcutCard" parent="android:Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+    </style>
 </resources>

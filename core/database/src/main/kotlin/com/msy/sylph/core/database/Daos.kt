@@ -31,6 +31,9 @@ interface BookDao {
     @Query("SELECT `key` FROM books")
     suspend fun keys(): List<String>
 
+    @Query("SELECT * FROM books WHERE lastReadAt IS NOT NULL ORDER BY lastReadAt DESC LIMIT 1")
+    suspend fun lastRead(): BookEntity?
+
     @Upsert
     suspend fun upsert(book: BookEntity)
 
@@ -75,4 +78,16 @@ interface HistoryDao {
 
     @Query("DELETE FROM history")
     suspend fun clear()
+}
+
+@Dao
+interface ChapterProgressDao {
+    @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey")
+    fun observe(bookKey: String): Flow<List<ChapterProgressEntity>>
+
+    @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey AND chapterIndex = :chapterIndex")
+    suspend fun get(bookKey: String, chapterIndex: Int): ChapterProgressEntity?
+
+    @Upsert
+    suspend fun upsert(progress: ChapterProgressEntity)
 }

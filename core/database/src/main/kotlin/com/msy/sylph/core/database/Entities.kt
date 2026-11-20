@@ -66,6 +66,34 @@ data class HistoryEntity(
     val visitedAt: Long,
 )
 
+/**
+ * Per-chapter reading state: where the chapter was left (to resume it), how far into it
+ * the reader ever got, and whether it is finished.
+ */
+@Entity(
+    tableName = "chapter_progress",
+    primaryKeys = ["bookKey", "chapterIndex"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["key"],
+            childColumns = ["bookKey"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bookKey")],
+)
+data class ChapterProgressEntity(
+    val bookKey: String,
+    val chapterIndex: Int,
+    val blockIndex: Int,
+    val charOffset: Int,
+    /** Furthest point reached, 0..1. */
+    val furthest: Float,
+    val read: Boolean,
+    val updatedAt: Long,
+)
+
 data class BookWithProgress(
     @Embedded val book: BookEntity,
     val progressChapter: Int?,

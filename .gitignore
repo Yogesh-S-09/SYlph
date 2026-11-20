@@ -36,3 +36,7 @@ google-services.json
 
 # Release artifacts
 dist/
+
+# Local build helper
+build-apk.bat
+dist.zip

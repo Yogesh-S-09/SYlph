@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press the launcher icon → "Continue listening": speaks the last book in the background. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_listen"
+        android:shortcutId="continue_listening"
+        android:shortcutLongLabel="@string/shortcut_listen_long"
+        android:shortcutShortLabel="@string/shortcut_listen_short">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="com.msy.sylph.shortcut.ListenShortcutActivity"
+            android:targetPackage="com.msy.sylph" />
+    </shortcut>
+</shortcuts>

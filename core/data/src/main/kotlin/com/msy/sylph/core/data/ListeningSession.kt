@@ -53,6 +53,7 @@ class ListeningSession(
                         // next one is loading) so a chapter is never started twice.
                         if (requested == done) {
                             requested = null
+                            repo.setChapterRead(entry.key, st.installmentIndex, read = true)
                             val next = st.installmentIndex + 1
                             val count = repo.open(entry.key).getOrNull()?.installments?.size ?: 0
                             if (autoAdvance && next < count) {

@@ -73,6 +73,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -94,6 +95,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.msy.sylph.core.data.ChapterProgress
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
 import com.msy.sylph.core.designsystem.icon.SylphIcons
@@ -384,8 +386,10 @@ fun ReaderScreen(
     }
 
     if (showToc) {
+        val progress by vm.chapterProgress.collectAsStateWithLifecycle()
         ContentsSheet(
             ui = ui,
+            progress = progress,
             onDismiss = { showToc = false },
             onOpen = {
                 showToc = false
@@ -439,7 +443,9 @@ private fun PageContent(
             val start = slice.start.coerceAtMost(end)
             val local = highlight?.takeIf { it.block == slice.blockIndex }
             HighlightedText(
-                text = block.text.substring(start, end),
+                // A paragraph cut by the page break is drawn whole and clipped (see PageSlice.lines).
+                text = if (slice.lines > 0) block.text.substring(start) else block.text.substring(start, end),
+                maxLines = if (slice.lines > 0) slice.lines else Int.MAX_VALUE,
                 style = typography.style(block.kind, continuation = start > 0),
                 sentence = local?.sentence?.shift(-start, end - start),
                 word = local?.word?.shift(-start, end - start),
@@ -614,22 +620,36 @@ private fun ChapterSeek(ui: ReaderUi, onOpenChapter: (Int) -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ContentsSheet(ui: ReaderUi, onDismiss: () -> Unit, onOpen: (Int) -> Unit) {
+private fun ContentsSheet(
+    ui: ReaderUi,
+    progress: Map<Int, ChapterProgress>,
+    onDismiss: () -> Unit,
+    onOpen: (Int) -> Unit,
+) {
     val current = ui.chapter?.index ?: 0
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (current - 3).coerceAtLeast(0))
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text("Contents", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         LazyColumn(state = state) {
             itemsIndexed(ui.chapters, key = { _, it -> it.key }) { index, chapter ->
+                val cp = progress[index]
+                val read = cp?.read == true
                 ListItem(
                     leadingContent = { Text("${index + 1}", modifier = Modifier.width(32.dp)) },
                     headlineContent = { Text(chapter.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    trailingContent = when {
+                        read -> { { Icon(SylphIcons.Check, contentDescription = "Read", modifier = Modifier.size(18.dp)) } }
+                        cp != null && cp.furthest > 0f -> { { Text("${(cp.furthest * 100).roundToInt()}%") } }
+                        else -> null
+                    },
                     colors = if (index == current) {
                         ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
                     } else {
                         ListItemDefaults.colors()
                     },
-                    modifier = Modifier.pointerInput(index) { detectTapGestures { onOpen(index) } },
+                    modifier = Modifier
+                        .alpha(if (read && index != current) 0.45f else 1f)
+                        .pointerInput(index) { detectTapGestures { onOpen(index) } },
                 )
             }
         }

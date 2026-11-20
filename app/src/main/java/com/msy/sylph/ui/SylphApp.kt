@@ -1,6 +1,7 @@
 package com.msy.sylph.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,7 @@ import com.msy.sylph.feature.reader.ReaderScreen
 import com.msy.sylph.playback.ListenState
 import com.msy.sylph.settings.Appearance
 import com.msy.sylph.settings.AppearanceStore
+import com.msy.sylph.shortcut.ListenShortcuts
 import com.msy.sylph.ui.settings.AppearanceScreen
 
 /** Navigation destinations. */
@@ -72,7 +74,8 @@ fun SylphApp(
     store: AppearanceStore,
     onReplaySplash: () -> Unit,
 ) {
-    val app = LocalContext.current.applicationContext as SylphApplication
+    val context = LocalContext.current
+    val app = context.applicationContext as SylphApplication
     val backStack = remember { mutableStateListOf<Any>(Home) }
     val push: (Any) -> Unit = { backStack.add(it) }
 
@@ -94,6 +97,11 @@ fun SylphApp(
                     bookKey = key.bookKey,
                     onBack = { backStack.removeLastOrNull() },
                     onRead = { chapter -> push(Reader(key.bookKey, chapter)) },
+                    onAddListenShortcut = { book ->
+                        if (!ListenShortcuts.pin(context, book)) {
+                            Toast.makeText(context, "Your launcher doesn't support shortcuts", Toast.LENGTH_SHORT).show()
+                        }
+                    },
                 )
             }
             entry<Reader> { key ->

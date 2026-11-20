@@ -1,7 +1,9 @@
 package com.msy.sylph.feature.library
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +22,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -45,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -54,6 +59,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.msy.sylph.core.data.ChapterProgress
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
@@ -75,8 +81,8 @@ class BookDetailsViewModel(
     val bookKey: String,
 ) : ViewModel() {
     val book: StateFlow<LibraryBook?> = repo.book(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, null)
-    val visited: StateFlow<Set<Int>> =
-        repo.visitedChapters(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val chapterProgress: StateFlow<Map<Int, ChapterProgress>> =
+        repo.chapterProgress(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
     val listen: StateFlow<ListenState> = session.state
 
     private val _chapters = MutableStateFlow<List<Installment>?>(null)
@@ -93,17 +99,28 @@ class BookDetailsViewModel(
         }
     }
 
-    /** Listen from the saved position, or from the start of [chapter] when given. */
+    /**
+     * Listen from the book's saved position, or from where [chapter] was left off (its
+     * start if it is finished or new).
+     */
     fun listen(chapter: Int? = null) {
         viewModelScope.launch {
             val progress = repo.progress(bookKey)
             val result = if (chapter == null && progress != null) {
                 session.play(bookKey, progress.chapterIndex, progress.blockIndex, progress.charOffset)
             } else {
-                session.play(bookKey, chapter ?: 0)
+                val index = chapter ?: 0
+                val cp = repo.chapterProgress(bookKey, index)?.takeIf { !it.read }
+                session.play(bookKey, index, cp?.blockIndex ?: 0, cp?.charOffset ?: 0)
             }
             result.onFailure { _error.value = it.message }
         }
+    }
+
+    /** Mark a chapter read, or unread so it starts over (long-press, like Mihon). */
+    fun toggleRead(chapter: Int) {
+        val read = chapterProgress.value[chapter]?.read == true
+        viewModelScope.launch { repo.setChapterRead(bookKey, chapter, !read) }
     }
 }
 
@@ -120,11 +137,13 @@ fun BookDetailsScreen(
     onBack: () -> Unit,
     /** Open the reader; null chapter = resume where the reader left off. */
     onRead: (chapterIndex: Int?) -> Unit,
+    /** Pin a home-screen shortcut that listens to this book in the background (null = not offered). */
+    onAddListenShortcut: ((LibraryBook) -> Unit)? = null,
 ) {
     val vm: BookDetailsViewModel = viewModel(key = bookKey) { BookDetailsViewModel(repo, session, bookKey) }
     val book by vm.book.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
-    val visited by vm.visited.collectAsStateWithLifecycle()
+    val chapterProgress by vm.chapterProgress.collectAsStateWithLifecycle()
     val listen by vm.listen.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
 
@@ -132,6 +151,23 @@ fun BookDetailsScreen(
         TopAppBar(
             title = { Text(book?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(SylphIcons.ArrowBack, contentDescription = "Back") } },
+            actions = {
+                val b = book
+                if (onAddListenShortcut != null && b != null) {
+                    var open by remember { mutableStateOf(false) }
+                    IconButton(onClick = { open = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
+                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Add listening shortcut to home screen") },
+                            leadingIcon = { Icon(SylphIcons.Listen, contentDescription = null) },
+                            onClick = {
+                                open = false
+                                onAddListenShortcut(b)
+                            },
+                        )
+                    }
+                }
+            },
         )
         val b = book
         val list = chapters
@@ -165,47 +201,16 @@ fun BookDetailsScreen(
                 )
             }
             itemsIndexed(list, key = { _, it -> it.key }) { index, chapter ->
-                val isSelected = index == selected.roundToInt()
-                val isResume = index == resumeChapter
-                val isListening = listeningHere && listen.installmentIndex == index
-                ListItem(
-                    leadingContent = {
-                        Text(
-                            "${index + 1}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(36.dp),
-                        )
-                    },
-                    headlineContent = {
-                        Text(
-                            chapter.title,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (index in visited && !isResume) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
-                    },
-                    supportingContent = when {
-                        isListening -> { { Text("Listening now", color = MaterialTheme.colorScheme.primary) } }
-                        isResume -> { { Text("Continue here", color = MaterialTheme.colorScheme.primary) } }
-                        index in visited -> { { Text("Read") } }
-                        else -> null
-                    },
-                    trailingContent = {
-                        IconButton(onClick = { vm.listen(index) }) {
-                            Icon(SylphIcons.Listen, contentDescription = "Listen to chapter ${index + 1}")
-                        }
-                    },
-                    colors = if (isSelected) {
-                        ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                    } else {
-                        ListItemDefaults.colors()
-                    },
-                    modifier = Modifier.clickable { onRead(index) },
+                ChapterRow(
+                    index = index,
+                    chapter = chapter,
+                    progress = chapterProgress[index],
+                    selected = index == selected.roundToInt(),
+                    resume = index == resumeChapter,
+                    listening = listeningHere && listen.installmentIndex == index,
+                    onOpen = { onRead(index) },
+                    onListen = { vm.listen(index) },
+                    onToggleRead = { vm.toggleRead(index) },
                 )
             }
         }
@@ -328,4 +333,74 @@ private fun ChapterNavigator(
             }
         }
     }
+}
+
+/**
+ * One chapter: finished chapters fade to low opacity with a check, part-read ones show
+ * how far they got. Tap to read (resuming inside the chapter), long-press to mark read /
+ * unread.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChapterRow(
+    index: Int,
+    chapter: Installment,
+    progress: ChapterProgress?,
+    selected: Boolean,
+    resume: Boolean,
+    listening: Boolean,
+    onOpen: () -> Unit,
+    onListen: () -> Unit,
+    onToggleRead: () -> Unit,
+) {
+    val read = progress?.read == true
+    val partial = progress != null && !read && progress.furthest > 0f
+    ListItem(
+        leadingContent = {
+            Text(
+                "${index + 1}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(36.dp),
+            )
+        },
+        headlineContent = { Text(chapter.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            when {
+                listening -> Text("Listening now", color = MaterialTheme.colorScheme.primary)
+                resume && !read -> Text(
+                    "Continue here" + if (partial) " · ${(progress!!.furthest * 100).roundToInt()}%" else "",
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                read -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(SylphIcons.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Text("Read")
+                }
+                partial -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("${(progress!!.furthest * 100).roundToInt()}% read")
+                    LinearProgressIndicator(
+                        progress = { progress.furthest },
+                        modifier = Modifier.width(120.dp),
+                    )
+                }
+            }
+        },
+        trailingContent = {
+            IconButton(onClick = onListen) {
+                Icon(SylphIcons.Listen, contentDescription = "Listen to chapter ${index + 1}")
+            }
+        },
+        colors = if (selected) {
+            ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+        } else {
+            ListItemDefaults.colors()
+        },
+        modifier = Modifier
+            .alpha(if (read && !listening && !selected) 0.45f else 1f)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = onToggleRead,
+                onLongClickLabel = if (read) "Mark as unread" else "Mark as read",
+            ),
+    )
 }

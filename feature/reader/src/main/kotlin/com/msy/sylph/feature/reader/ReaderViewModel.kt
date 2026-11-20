@@ -3,6 +3,7 @@ package com.msy.sylph.feature.reader
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.msy.sylph.core.data.Chapter
+import com.msy.sylph.core.data.ChapterProgress
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
 import com.msy.sylph.core.data.VisitMode
@@ -11,6 +12,8 @@ import com.msy.sylph.playback.ListenState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -48,6 +51,8 @@ class ReaderViewModel(
     val ui: StateFlow<ReaderUi> = _ui.asStateFlow()
     val listen: StateFlow<ListenState> = session.state
     val settings: StateFlow<ReaderSettings> = settingsStore.settings
+    val chapterProgress: StateFlow<Map<Int, ChapterProgress>> =
+        repo.chapterProgress(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     private var saveJob: Job? = null
     private var loadJob: Job? = null
@@ -64,7 +69,8 @@ class ReaderViewModel(
             val start = when {
                 requestedChapter != null && requestedChapter == progress?.chapterIndex ->
                     ReaderPosition(progress.chapterIndex, progress.blockIndex, progress.charOffset)
-                requestedChapter != null -> ReaderPosition(requestedChapter.coerceIn(0, book.installments.lastIndex.coerceAtLeast(0)))
+                requestedChapter != null ->
+                    resumePosition(requestedChapter.coerceIn(0, book.installments.lastIndex.coerceAtLeast(0)))
                 progress != null -> ReaderPosition(progress.chapterIndex, progress.blockIndex, progress.charOffset)
                 else -> ReaderPosition(0)
             }
@@ -77,7 +83,15 @@ class ReaderViewModel(
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) = settingsStore.update(transform)
 
-    fun openChapter(index: Int) = open(ReaderPosition(index))
+    /** Opens a chapter where it was left off (or at its start if it is finished or new). */
+    fun openChapter(index: Int) {
+        viewModelScope.launch { open(resumePosition(index)) }
+    }
+
+    private suspend fun resumePosition(index: Int): ReaderPosition {
+        val cp = repo.chapterProgress(bookKey, index)
+        return if (cp != null && !cp.read) ReaderPosition(index, cp.blockIndex, cp.charOffset) else ReaderPosition(index)
+    }
 
     fun nextChapter(): Boolean {
         val current = _ui.value.chapter?.index ?: return false
@@ -155,7 +169,8 @@ class ReaderViewModel(
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(400)
-            repo.saveProgress(bookKey, pos.chapter, pos.block, pos.char, pageIndex.toFloat() / pageCount.coerceAtLeast(1))
+            // (page + 1) / pages: reaching the last page means the chapter has been read.
+            repo.saveProgress(bookKey, pos.chapter, pos.block, pos.char, (pageIndex + 1f) / pageCount.coerceAtLeast(1))
         }
     }
 

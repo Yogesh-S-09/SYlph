@@ -23,7 +23,19 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- "Listen" shortcut target: small starting card, own task, not in recents. -->
+        <activity
+            android:name=".shortcut.ListenShortcutActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SYlph.ShortcutCard" />
     </application>
 
 </manifest>

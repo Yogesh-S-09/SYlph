@@ -30,6 +30,8 @@
 - **Resume** exactly where you stopped — chapter, paragraph and character — whether you were
   reading or listening. A *Continue reading* card takes you straight back.
 - **History** of every chapter read or listened to, grouped by day.
+- **Per-chapter progress**: every chapter remembers where you left it; finished chapters are
+  faded with a check, part-read ones show how far you got. Long-press to mark read / unread.
 - **Book details** with a chapter seek bar, *go to chapter #*, and read / listening markers.
 
 ### Reader
@@ -47,6 +49,8 @@
 - **Highlights the sentence being spoken and the current word**, using the timing reported
   by the speech engine, and **turns pages with the voice**.
 - Start listening from any page; continues into the next chapter automatically.
+- **Listen without opening the app**: long-press the Sylph icon → *Continue listening*, or
+  add a per-book listening shortcut to your home screen from the book's ⋮ menu.
 
 ### Look and feel
 - 11 app themes (plus Material You on Android 12+), light / dark / system and pure-black AMOLED.

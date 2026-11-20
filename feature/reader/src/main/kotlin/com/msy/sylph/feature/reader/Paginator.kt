@@ -15,8 +15,14 @@ import androidx.compose.ui.unit.sp
 import com.msy.sylph.core.model.TextBlock
 import kotlin.math.roundToInt
 
-/** Part of one block shown on a page: `block.text.substring(start, end)`. */
-data class PageSlice(val blockIndex: Int, val start: Int, val end: Int)
+/**
+ * Part of one block shown on a page: `block.text.substring(start, end)`.
+ *
+ * [lines] > 0 means the paragraph continues on the next page after this many lines. The
+ * page then draws the whole rest of the paragraph clipped to [lines], so the bottom line
+ * is laid out (and justified) as a middle line rather than as a paragraph's last line.
+ */
+data class PageSlice(val blockIndex: Int, val start: Int, val end: Int, val lines: Int = 0)
 
 data class ReaderPage(val slices: List<PageSlice>) {
     val first: PageSlice get() = slices.first()
@@ -145,7 +151,7 @@ fun paginate(
                 break
             }
             val cut = start + layout.getLineEnd(lines - 1)
-            current += PageSlice(block.index, start, cut)
+            current += PageSlice(block.index, start, cut, lines)
             newPage()
             start = cut
             while (start < text.length && text[start].isWhitespace()) start++
