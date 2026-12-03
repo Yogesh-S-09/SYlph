@@ -6,6 +6,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
@@ -34,7 +35,7 @@ data class ReaderPage(val slices: List<PageSlice>) {
  */
 class ReaderTypography(private val settings: ReaderSettings, private val density: Density, private val color: Color) {
     private val size = settings.fontSize
-    private val family = if (settings.serif) FontFamily.Serif else FontFamily.SansSerif
+    private val family = settings.font.family
     private val lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
 
     val fontSizePx: Float = with(density) { size.sp.toPx() }
@@ -62,12 +63,22 @@ class ReaderTypography(private val settings: ReaderSettings, private val density
         else -> body(continuation)
     }
 
+    /**
+     * Justify body text. It is laid out start-aligned and justified by [justified], not by
+     * TextAlign.Justify: some OEM builds (ColorOS on Android 15) ignore the platform's
+     * inter-word justification and leave the lines ragged.
+     */
+    val justify: Boolean = settings.justify
+
+    // Greedy line breaking: widening a line's spaces to fill it cannot move its breaks,
+    // so pages measured here match the justified text drawn on them.
     private fun body(continuation: Boolean) = TextStyle(
         color = color,
         fontFamily = family,
         fontSize = size.sp,
         lineHeight = (size * settings.lineSpacing).sp,
-        textAlign = if (settings.justify) TextAlign.Justify else TextAlign.Start,
+        textAlign = TextAlign.Start,
+        lineBreak = LineBreak.Simple,
         textIndent = if (continuation) null else TextIndent(firstLine = (size * 1.5f).sp),
         lineHeightStyle = lineHeightStyle,
     )

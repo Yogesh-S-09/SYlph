@@ -63,6 +63,8 @@ data class Utterance(
     val id: String,
     val text: String,
     val voiceId: String? = null,
+    /** BCP-47 language, used when no [voiceId] is given (null = engine default). */
+    val language: String? = null,
     val rate: Float = 1f,
     val pitch: Float = 1f,
 )

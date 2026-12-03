@@ -50,18 +50,21 @@ fun AppearanceScreen(
     appearance: Appearance,
     store: AppearanceStore,
     onReplaySplash: () -> Unit,
+    showTitle: Boolean = true,
 ) {
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 24.dp),
+            .padding(vertical = if (showTitle) 24.dp else 0.dp),
     ) {
-        Text(
-            "Appearance",
-            style = MaterialTheme.typography.headlineMedium,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
+        if (showTitle) {
+            Text(
+                "Appearance",
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
 
         SectionTitle("Theme mode")
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {

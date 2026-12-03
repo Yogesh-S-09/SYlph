@@ -2,13 +2,17 @@ package com.msy.sylph.feature.reader
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.msy.sylph.core.data.Bookmark
 import com.msy.sylph.core.data.Chapter
 import com.msy.sylph.core.data.ChapterProgress
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
+import com.msy.sylph.core.data.SearchHit
 import com.msy.sylph.core.data.VisitMode
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.playback.ListenState
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +20,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -45,6 +50,9 @@ class ReaderViewModel(
     private val settingsStore: ReaderSettingsStore,
     private val bookKey: String,
     requestedChapter: Int?,
+    /** Exact start (a bookmark): block / character in [requestedChapter]. */
+    requestedBlock: Int? = null,
+    requestedChar: Int? = null,
 ) : ViewModel() {
 
     private val _ui = MutableStateFlow(ReaderUi())
@@ -66,7 +74,19 @@ class ReaderViewModel(
             _ui.update { it.copy(title = book.entry.title, chapters = book.installments) }
 
             val progress = repo.progress(bookKey)
+            val last = book.installments.lastIndex.coerceAtLeast(0)
+            // "Continue" (no chapter given) opens the first chapter not marked read.
+            val continueAt = if (requestedChapter == null) {
+                (repo.continueChapter(bookKey) ?: progress?.chapterIndex)?.coerceIn(0, last)
+            } else {
+                null
+            }
             val start = when {
+                requestedChapter != null && requestedBlock != null ->
+                    ReaderPosition(requestedChapter.coerceIn(0, last), requestedBlock, requestedChar ?: 0)
+                continueAt != null && continueAt == progress?.chapterIndex ->
+                    ReaderPosition(progress.chapterIndex, progress.blockIndex, progress.charOffset)
+                continueAt != null -> resumePosition(continueAt)
                 requestedChapter != null && requestedChapter == progress?.chapterIndex ->
                     ReaderPosition(progress.chapterIndex, progress.blockIndex, progress.charOffset)
                 requestedChapter != null ->
@@ -82,6 +102,105 @@ class ReaderViewModel(
     }
 
     fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) = settingsStore.update(transform)
+
+    val bookmarks: StateFlow<List<Bookmark>> =
+        repo.bookmarks(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Bookmarks the current chapter's [page] at its first line, with [note]. */
+    fun addBookmark(page: ReaderPage, note: String) {
+        val chapter = _ui.value.chapter ?: return
+        val first = page.first
+        viewModelScope.launch {
+            repo.addBookmark(bookKey, chapter.index, first.blockIndex, first.start, pageSnippet(page), note)
+        }
+    }
+
+    /** Bookmarks selected text: at its start, with the text itself as the snippet. */
+    fun addBookmarkAt(block: Int, char: Int, snippet: String, note: String) {
+        val chapter = _ui.value.chapter ?: return
+        viewModelScope.launch { repo.addBookmark(bookKey, chapter.index, block, char, snippet, note) }
+    }
+
+    /** The selected text (whole paragraphs joined by spaces). */
+    internal fun selectedText(sel: TextSelection): String {
+        val blocks = _ui.value.chapter?.content?.blocks ?: return ""
+        return (sel.start.block..sel.end.block).mapNotNull { b ->
+            val text = blocks.getOrNull(b)?.text ?: return@mapNotNull null
+            sel.rangeIn(b, text.length)?.let { r -> text.substring(r.first.coerceAtMost(text.length), (r.last + 1).coerceAtMost(text.length)) }
+        }.joinToString(" ").trim()
+    }
+
+    /** Reads aloud from [block] / [char] of the open chapter. */
+    fun listenAt(block: Int, char: Int) {
+        val chapter = _ui.value.chapter ?: return
+        _ui.update { it.copy(following = true) }
+        viewModelScope.launch {
+            session.play(bookKey, chapter.index, block, char).onFailure { e -> _ui.update { it.copy(error = e.message) } }
+        }
+    }
+
+    fun setBookmarkNote(id: Long, note: String) {
+        viewModelScope.launch { repo.setBookmarkNote(id, note) }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch { repo.deleteBookmark(id) }
+    }
+
+    /** Text at the start of [page], for a bookmark. */
+    fun pageSnippet(page: ReaderPage): String {
+        val blocks = _ui.value.chapter?.content?.blocks ?: return ""
+        val text = StringBuilder()
+        for (slice in page.slices) {
+            val block = blocks.getOrNull(slice.blockIndex) ?: continue
+            if (block.text.isEmpty()) continue
+            if (text.isNotEmpty()) text.append(' ')
+            text.append(block.text.substring(slice.start.coerceAtMost(block.text.length)))
+            if (text.length >= SNIPPET) break
+        }
+        return text.toString().take(SNIPPET).trim().let { if (text.length > SNIPPET) "$it…" else it }
+    }
+
+    private val _search = MutableStateFlow(SearchUi())
+
+    /** Search in this book; kept while the reader is open. */
+    val search: StateFlow<SearchUi> = _search.asStateFlow()
+    private var searchJob: Job? = null
+
+    /** Searches every chapter for [query], shortly after typing stops. */
+    fun search(query: String) {
+        searchJob?.cancel()
+        val q = query.trim()
+        if (q.length < MIN_SEARCH) {
+            _search.value = SearchUi(query = query)
+            return
+        }
+        _search.value = SearchUi(query = query, searching = true, total = _ui.value.chapters.size)
+        searchJob = viewModelScope.launch {
+            delay(SEARCH_DELAY_MS)
+            repo.search(bookKey, q)
+                .catch { _search.value = _search.value.copy(searching = false) }
+                .collect { p ->
+                    _search.value = SearchUi(query, p.hits, searching = !p.done, searched = p.searched, total = p.total, limited = p.limited)
+                }
+        }
+    }
+
+    /** Opens a search result and reads aloud from there. */
+    fun listenFromHit(hit: SearchHit) {
+        openAt(hit.chapterIndex, hit.blockIndex, hit.charOffset)
+        _ui.update { it.copy(following = true) }
+        viewModelScope.launch {
+            session.play(bookKey, hit.chapterIndex, hit.blockIndex, hit.charOffset)
+                .onFailure { e -> _ui.update { it.copy(error = e.message) } }
+        }
+    }
+
+    /** Opens [chapter] exactly at [block] / [char] (a bookmark). */
+    fun openAt(chapter: Int, block: Int, char: Int) {
+        userNavigated()
+        open(ReaderPosition(chapter, block, char))
+    }
 
     /** Opens a chapter where it was left off (or at its start if it is finished or new). */
     fun openChapter(index: Int) {
@@ -145,6 +264,26 @@ class ReaderViewModel(
     fun previousParagraph() = session.previous()
     fun errorShown() = _ui.update { it.copy(error = null) }
 
+    /**
+     * Adds time the reader was on screen, for statistics. Not tied to viewModelScope: the
+     * last stretch is reported while the reader is being closed.
+     */
+    @OptIn(DelicateCoroutinesApi::class)
+    fun addReadingTime(millis: Long) {
+        if (millis < 1_000) return
+        GlobalScope.launch { repo.addTime(bookKey, VisitMode.READ, millis.coerceAtMost(MAX_STRETCH)) }
+    }
+
+    private companion object {
+        /** One uninterrupted stretch counts for at most this long (screen left on). */
+        const val MAX_STRETCH = 2 * 60 * 60 * 1000L
+
+        const val SNIPPET = 160
+
+        /** A search starts this long after the last key press. */
+        const val SEARCH_DELAY_MS = 300L
+    }
+
     private fun open(position: ReaderPosition) {
         loadJob?.cancel()
         _ui.update { it.copy(loading = true, position = position) }
@@ -175,7 +314,7 @@ class ReaderViewModel(
     }
 
     private fun userNavigated() {
-        if (listen.value.entry?.key == bookKey && listen.value.isActive) {
+        if (listen.value.entry?.key == bookKey && listen.value.isListening) {
             _ui.update { it.copy(following = false) }
         }
     }
@@ -183,7 +322,7 @@ class ReaderViewModel(
     private fun follow(st: ListenState) {
         val ui = _ui.value
         if (!ui.following || !settings.value.followSpeech) return
-        if (st.entry?.key != bookKey || !st.isActive || st.installmentIndex < 0) return
+        if (st.entry?.key != bookKey || !st.isListening || st.installmentIndex < 0) return
         val pos = st.position ?: return
         val char = maxOf(st.wordStart, st.chunkStart, 0)
         if (ui.chapter?.index != st.installmentIndex && ui.position?.chapter != st.installmentIndex) {

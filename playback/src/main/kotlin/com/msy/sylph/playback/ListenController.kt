@@ -3,6 +3,7 @@ package com.msy.sylph.playback
 import android.content.ComponentName
 import android.content.Context
 import androidx.media3.session.MediaController
+import com.msy.sylph.core.model.playback.PlaybackStatus
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.flow.StateFlow
@@ -27,9 +28,25 @@ class ListenController(context: Context, private val hub: ListenHub) {
         hub.submit(request)
     }
 
+    /** Pauses while speech plays (or loads); otherwise plays, also during a call's interruption. */
     fun togglePause() {
         val c = controller ?: return
-        if (c.playWhenReady) c.pause() else c.play()
+        val status = hub.state.value.status
+        if (status == PlaybackStatus.PLAYING || status == PlaybackStatus.BUFFERING) c.pause() else c.play()
+    }
+
+    /** Player volume (0..1), for fading out; the system volume is not touched. */
+    fun setVolume(volume: Float) {
+        controller?.volume = volume
+    }
+
+    fun pause() {
+        controller?.pause()
+    }
+
+    /** Plays on from where speech paused. */
+    fun resume() {
+        controller?.play()
     }
 
     fun next() {

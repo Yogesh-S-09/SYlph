@@ -19,6 +19,8 @@ data class BookEntity(
     val chapterCount: Int,
     val addedAt: Long,
     val lastReadAt: Long?,
+    /** Cover picked by the user; shown instead of [coverPath] when set. */
+    val customCoverPath: String? = null,
 )
 
 /** Where to resume a book: chapter, paragraph and character within it. */
@@ -98,6 +100,74 @@ data class BookWithProgress(
     @Embedded val book: BookEntity,
     val progressChapter: Int?,
     val progressFraction: Float?,
+    /** Chapters marked read (finished). */
+    val readCount: Int = 0,
+    /** First chapter not marked read (where "Continue" goes). */
+    val nextUnread: Int = 0,
+)
+
+/** A saved place in a chapter, with the text there and an optional note. */
+@Entity(
+    tableName = "bookmarks",
+    foreignKeys = [
+        ForeignKey(entity = BookEntity::class, parentColumns = ["key"], childColumns = ["bookKey"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index("bookKey")],
+)
+data class BookmarkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookKey: String,
+    val chapterIndex: Int,
+    val blockIndex: Int,
+    val charOffset: Int,
+    /** The text at the bookmark, for the list. */
+    val snippet: String,
+    val note: String,
+    val createdAt: Long,
+)
+
+/** A user-made library category (like Mihon's). [sort] orders the tabs. */
+@Entity(tableName = "categories")
+data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val sort: Int,
+)
+
+/** Book ↔ category membership; a book without rows is in the default category. */
+@Entity(
+    tableName = "book_categories",
+    primaryKeys = ["bookKey", "categoryId"],
+    foreignKeys = [
+        ForeignKey(entity = BookEntity::class, parentColumns = ["key"], childColumns = ["bookKey"], onDelete = ForeignKey.CASCADE),
+        ForeignKey(entity = CategoryEntity::class, parentColumns = ["id"], childColumns = ["categoryId"], onDelete = ForeignKey.CASCADE),
+    ],
+    indices = [Index("categoryId")],
+)
+data class BookCategoryEntity(
+    val bookKey: String,
+    val categoryId: Long,
+)
+
+/** Total time spent with a book, per mode ("READ" / "LISTEN"), for statistics. */
+@Entity(
+    tableName = "time_spent",
+    primaryKeys = ["bookKey", "mode"],
+    foreignKeys = [
+        ForeignKey(entity = BookEntity::class, parentColumns = ["key"], childColumns = ["bookKey"], onDelete = ForeignKey.CASCADE),
+    ],
+)
+data class TimeSpentEntity(
+    val bookKey: String,
+    val mode: String,
+    val millis: Long,
+)
+
+data class BookTime(
+    val bookKey: String,
+    val title: String,
+    val coverPath: String?,
+    val millis: Long,
 )
 
 data class HistoryWithBook(

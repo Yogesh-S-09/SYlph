@@ -1,0 +1,198 @@
+package com.msy.sylph.feature.library
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.msy.sylph.core.data.Bookmark
+import com.msy.sylph.core.data.LibraryBook
+import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.Installment
+
+/** Filter, sort and display options of the chapter list, like Tachiyomi's sheet. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ChapterOptionsSheet(prefs: LibraryPrefs, onChange: ((LibraryPrefs) -> LibraryPrefs) -> Unit, onDismiss: () -> Unit) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        PrimaryTabRow(selectedTabIndex = tab) {
+            listOf("Filter", "Sort", "Display").forEachIndexed { i, title ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) })
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp).padding(bottom = 24.dp)) {
+            when (tab) {
+                0 -> {
+                    TriRow("Unread", prefs.chapterFilterUnread) { onChange { p -> p.copy(chapterFilterUnread = p.chapterFilterUnread.next()) } }
+                    TriRow("Bookmarked", prefs.chapterFilterBookmarked) {
+                        onChange { p -> p.copy(chapterFilterBookmarked = p.chapterFilterBookmarked.next()) }
+                    }
+                    Text(
+                        "Tap once to show only matching chapters, again to hide them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                1 -> {
+                    RadioRow("Book order (first to last)", !prefs.chapterSortDescending) { onChange { it.copy(chapterSortDescending = false) } }
+                    RadioRow("Reversed (last to first)", prefs.chapterSortDescending) { onChange { it.copy(chapterSortDescending = true) } }
+                }
+                else -> {
+                    CheckRow("Show serial number", prefs.showChapterNumbers) { v -> onChange { it.copy(showChapterNumbers = v) } }
+                    CheckRow("Cover as background", prefs.coverBackdrop) { v -> onChange { it.copy(coverBackdrop = v) } }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TriRow(label: String, state: TriState, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        TriStateCheckbox(
+            state = when (state) {
+                TriState.OFF -> ToggleableState.Off
+                TriState.INCLUDE -> ToggleableState.On
+                TriState.EXCLUDE -> ToggleableState.Indeterminate
+            },
+            onClick = onClick,
+        )
+        Column {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            if (state != TriState.OFF) {
+                Text(
+                    if (state == TriState.INCLUDE) "Only ${label.lowercase()}" else "Hide ${label.lowercase()}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = onClick)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** Every bookmark of the book; tap to open the reader there. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BookmarksSheet(
+    bookmarks: List<Bookmark>,
+    chapters: List<Installment>,
+    onOpen: (Bookmark) -> Unit,
+    onDelete: (Bookmark) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Text("Bookmarks", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
+        if (bookmarks.isEmpty()) {
+            Text(
+                "No bookmarks yet. Open the reader menu and tap the bookmark icon to save a place.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(24.dp),
+            )
+        }
+        LazyColumn(Modifier.heightIn(max = 560.dp)) {
+            items(bookmarks, key = { it.id }) { b ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(b) }.padding(start = 24.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            chapters.getOrNull(b.chapterIndex)?.title ?: "Chapter ${b.chapterIndex + 1}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (b.note.isNotBlank()) Text(b.note, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            b.snippet,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { onDelete(b) }) { Icon(SylphIcons.Delete, contentDescription = "Delete bookmark", modifier = Modifier.size(20.dp)) }
+                }
+            }
+        }
+    }
+}
+
+/** Edit the title, authors and description shown for a book. */
+@Composable
+internal fun EditInfoDialog(book: LibraryBook, onSave: (title: String, authors: List<String>, description: String) -> Unit, onDismiss: () -> Unit) {
+    var title by remember { mutableStateOf(book.title) }
+    var authors by remember { mutableStateOf(book.authors.joinToString(", ")) }
+    var description by remember { mutableStateOf(book.description.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit info") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    title, { title = it }, label = { Text("Title") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                )
+                OutlinedTextField(
+                    authors, { authors = it }, label = { Text("Authors") }, singleLine = true,
+                    supportingText = { Text("Separate several with commas") },
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                )
+                OutlinedTextField(
+                    description, { description = it }, label = { Text("Description") }, minLines = 3, maxLines = 8,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(title, authors.split(','), description) },
+                enabled = title.isNotBlank(),
+            ) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}

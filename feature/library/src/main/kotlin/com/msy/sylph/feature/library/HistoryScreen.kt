@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,8 +52,14 @@ class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
     val items: StateFlow<List<HistoryItem>?> =
         repo.history.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-    fun remove(item: HistoryItem) {
-        viewModelScope.launch { repo.removeHistory(item.bookKey, item.chapterIndex) }
+    /**
+     * Removes [item]'s visit; the book's previous visit (if any) then shows instead.
+     * With [wholeBook], every visit of the book goes. Read marks and progress are kept.
+     */
+    fun remove(item: HistoryItem, wholeBook: Boolean) {
+        viewModelScope.launch {
+            if (wholeBook) repo.removeBookHistory(item.bookKey) else repo.removeHistory(item.bookKey, item.chapterIndex)
+        }
     }
 
     fun clear() {
@@ -60,7 +67,10 @@ class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
     }
 }
 
-/** Chapters read or listened to, newest first, grouped by day. Tap to jump back in. */
+/**
+ * The last chapter read or listened to of each book, newest first, grouped by day.
+ * Tap to jump back in.
+ */
 @Composable
 fun HistoryScreen(
     repo: LibraryRepository,
@@ -69,6 +79,7 @@ fun HistoryScreen(
     val vm: HistoryViewModel = viewModel { HistoryViewModel(repo) }
     val items by vm.items.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf<HistoryItem?>(null) }
     val context = LocalContext.current
 
     val list = items
@@ -100,12 +111,12 @@ fun HistoryScreen(
                             modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
                         )
                     }
-                    items(rows, key = { "${it.bookKey}#${it.chapterIndex}" }) { item ->
+                    items(rows, key = { it.bookKey }) { item ->
                         HistoryRow(
                             item,
                             time = DateFormat.getTimeFormat(context).format(item.visitedAt),
                             onClick = { onOpen(item.bookKey, item.chapterIndex) },
-                            onRemove = { vm.remove(item) },
+                            onRemove = { confirmRemove = item },
                         )
                     }
                 }
@@ -113,11 +124,41 @@ fun HistoryScreen(
         }
     }
 
+    confirmRemove?.let { item ->
+        var wholeBook by remember(item) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove from history?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Ch ${item.chapterIndex + 1} of “${item.bookTitle}” is removed from history; the chapter " +
+                            "read before it shows instead. Read marks and your place in the book are kept.",
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clickable { wholeBook = !wholeBook },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = wholeBook, onCheckedChange = { wholeBook = it })
+                        Text("Reset all chapters of this book in history")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.remove(item, wholeBook)
+                    confirmRemove = null
+                }) { Text("Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Cancel") } },
+        )
+    }
+
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear history?") },
-            text = { Text("Your reading positions are kept; only this list is cleared.") },
+            text = { Text("Your reading positions and read marks are kept; only this list is cleared.") },
             confirmButton = {
                 TextButton(onClick = {
                     vm.clear()

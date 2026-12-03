@@ -1,0 +1,277 @@
+package com.msy.sylph.about
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.designsystem.logo.SylphLogo
+import kotlinx.coroutines.launch
+
+/** About, like Mihon's: version, updates, what's new, licences, privacy policy. */
+@Composable
+fun AboutScreen(onOpenLicenses: () -> Unit, onOpenPrivacy: () -> Unit) {
+    val context = LocalContext.current
+    val version = remember { context.appVersion() }
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<UpdateResult?>(null) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    val open = { url: String -> openUrl(context, url) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SylphLogo(Modifier.size(96.dp), showBadge = true)
+            Text("Sylph", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Read and listen to your books",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        HorizontalDivider()
+        AboutRow(SylphIcons.Info, "Version", "${version.name} (${version.code})")
+        AboutRow(
+            SylphIcons.Refresh,
+            "Check for updates",
+            if (checking) "Checking…" else "Looks for a newer release on GitHub",
+            trailing = if (checking) { { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) } } else null,
+        ) {
+            if (!checking) {
+                checking = true
+                scope.launch {
+                    result = checkForUpdate(version.name)
+                    checking = false
+                }
+            }
+        }
+        AboutRow(SylphIcons.Star, "What's new", "Changes in this version") { showWhatsNew = true }
+        AboutRow(SylphIcons.Document, "Open source licenses", "Libraries and fonts Sylph is built with", onClick = onOpenLicenses)
+        AboutRow(SylphIcons.Shield, "Privacy policy", "Sylph collects no personal data", onClick = onOpenPrivacy)
+        AboutRow(SylphIcons.Code, "Source code", SylphLinks.REPOSITORY.removePrefix("https://")) { open(SylphLinks.REPOSITORY) }
+        Spacer(Modifier.height(24.dp))
+    }
+
+    when (val r = result) {
+        is UpdateResult.Available -> AlertDialog(
+            onDismissRequest = { result = null },
+            title = { Text("Update available: ${r.release.name}") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    item { Text(r.release.notes.ifBlank { "A newer version of Sylph is available." }) }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    open(r.release.apkUrl ?: r.release.pageUrl)
+                    result = null
+                }) { Text(if (r.release.apkUrl != null) "Download" else "Open release") }
+            },
+            dismissButton = { TextButton(onClick = { result = null }) { Text("Later") } },
+        )
+        is UpdateResult.UpToDate -> AlertDialog(
+            onDismissRequest = { result = null },
+            title = { Text("You're up to date") },
+            text = { Text("Sylph ${version.name} is the latest version" + (r.latest?.let { " (latest release: $it)" } ?: "") + ".") },
+            confirmButton = { TextButton(onClick = { result = null }) { Text("OK") } },
+        )
+        is UpdateResult.Failed -> AlertDialog(
+            onDismissRequest = { result = null },
+            title = { Text("Couldn't check for updates") },
+            text = { Text(r.message) },
+            confirmButton = { TextButton(onClick = { result = null }) { Text("OK") } },
+            dismissButton = { TextButton(onClick = { open(SylphLinks.RELEASES); result = null }) { Text("Open releases") } },
+        )
+        null -> Unit
+    }
+
+    if (showWhatsNew) {
+        AlertDialog(
+            onDismissRequest = { showWhatsNew = false },
+            title = { Text("What's new") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    items(Changelog) { entry ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(entry.version, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                            entry.changes.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showWhatsNew = false }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = { open(SylphLinks.RELEASES) }) { Text("All releases") } },
+        )
+    }
+}
+
+@Composable
+internal fun AboutRow(
+    icon: ImageVector,
+    title: String,
+    summary: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    ListItem(
+        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        headlineContent = { Text(title) },
+        supportingContent = summary?.let { { Text(it) } },
+        trailingContent = trailing,
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier,
+    )
+}
+
+private data class ChangelogEntry(val version: String, val changes: List<String>)
+
+private val Changelog = listOf(
+    ChangelogEntry(
+        "0.2.0",
+        listOf(
+            "Library categories, unread counts and a continue button on covers",
+            "Select several books or chapters to mark read, mark until here, or move",
+            "Cover viewer: share, save and change a book's cover; cover backdrop on the details page",
+            "Chapter list: fast-scroll bar, optional chapter numbers",
+            "History shows the latest chapter of each book",
+            "Reader: more fonts, adjustable margins, uses the notch area in fullscreen, " +
+                "icon menu (TTS, Text, Display, Navigation) and a floating listening window",
+            "Justified text now works on every phone",
+            "Statistics and About pages",
+        ),
+    ),
+    ChangelogEntry(
+        "0.1.1",
+        listOf("Listening shortcut from the launcher icon", "Per-chapter progress", "Justified lines across page breaks"),
+    ),
+    ChangelogEntry(
+        "0.1",
+        listOf("Local EPUB library", "Paginated reader", "Listening with sentence and word highlight"),
+    ),
+)
+
+private data class License(val name: String, val by: String, val license: String, val url: String)
+
+private val Licenses = listOf(
+    License("AndroidX, Jetpack Compose, Room, Media3, Navigation 3", "Google / The Android Open Source Project", "Apache License 2.0", APACHE),
+    License("Kotlin, kotlinx.coroutines", "JetBrains", "Apache License 2.0", APACHE),
+    License("Guava (ListenableFuture)", "Google", "Apache License 2.0", APACHE),
+    License("Readium Kotlin Toolkit", "Readium Foundation", "BSD 3-Clause License", "https://github.com/readium/kotlin-toolkit/blob/develop/LICENSE"),
+    License("jsoup", "Jonathan Hedley", "MIT License", "https://jsoup.org/license"),
+    License("Material Symbols (icons)", "Google", "Apache License 2.0", APACHE),
+    License("Noto Serif (font)", "Google", "SIL Open Font License 1.1", OFL),
+    License("Source Sans Pro (font)", "Adobe", "SIL Open Font License 1.1", OFL),
+    License("Inter (font)", "Rasmus Andersson", "SIL Open Font License 1.1", OFL),
+    License("Cutive Mono (font)", "Vernon Adams", "SIL Open Font License 1.1", OFL),
+    License("Roboto, Droid Serif, Droid Sans (fonts)", "Google", "Apache License 2.0", APACHE),
+    License("Coming Soon (font)", "Kimberly Geswein", "Apache License 2.0", APACHE),
+    License("Sylph", "Sylph contributors", "Apache License 2.0", "${SylphLinks.REPOSITORY}/blob/main/LICENSE"),
+)
+
+private const val APACHE = "https://www.apache.org/licenses/LICENSE-2.0"
+private const val OFL = "https://openfontlicense.org/open-font-license-official-text/"
+
+@Composable
+fun LicensesScreen() {
+    val context = LocalContext.current
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+        items(Licenses) { l ->
+            ListItem(
+                headlineContent = { Text(l.name) },
+                supportingContent = { Text("${l.by} · ${l.license}") },
+                trailingContent = { Icon(SylphIcons.OpenInNew, contentDescription = "Open licence") },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                modifier = Modifier.clickable { openUrl(context, l.url) },
+            )
+        }
+    }
+}
+
+@Composable
+fun PrivacyPolicyScreen() {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PolicySection(
+            "Your data stays on your device",
+            "Sylph has no account, no analytics, no ads and no tracking. Your books, covers, reading " +
+                "progress, history, categories and statistics are stored only in the app's private " +
+                "storage on this device, and are removed when you uninstall Sylph.",
+        )
+        PolicySection(
+            "Network",
+            "Sylph connects to the internet only when you tap \"Check for updates\": it then asks " +
+                "GitHub (api.github.com) for the latest release. GitHub's own privacy statement " +
+                "applies to that request. Links you open (releases, licences, source code) open in " +
+                "your browser.",
+        )
+        PolicySection(
+            "Text-to-speech",
+            "Listening uses the text-to-speech engine installed on your phone (usually Speech " +
+                "Services by Google). Sylph sends it the text being read; how that engine handles " +
+                "text is covered by its own privacy policy. Most engines work offline once their " +
+                "voices are downloaded.",
+        )
+        PolicySection(
+            "Permissions",
+            "Notifications: to show the playback controls while listening. Files you import, and " +
+                "images you pick as covers, are opened only through the system file picker. Saving " +
+                "a cover writes it to Pictures/Sylph.",
+        )
+        PolicySection("Contact", "Questions or concerns: open an issue at ${SylphLinks.REPOSITORY}.")
+    }
+}
+
+@Composable
+private fun PolicySection(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+internal fun openUrl(context: android.content.Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}

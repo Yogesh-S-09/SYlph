@@ -35,16 +35,25 @@ object ListenShortcuts {
         return ShortcutManagerCompat.requestPinShortcut(context, info, null)
     }
 
-    /** The cover centred on the brand navy, in the safe zone of an adaptive icon. */
+    /**
+     * The whole cover, as large as the visible part of an adaptive icon allows, on a
+     * dimmed, enlarged copy of itself (no plain background around it).
+     */
     private fun coverIcon(path: String): IconCompat? {
         val cover = BitmapFactory.decodeFile(path) ?: return null
-        val size = 216 // 108dp at 2x
+        val size = 432 // 108dp at 4x
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        // The visible part of an adaptive icon is the middle 72 of 108 dp.
+        val h = size * 72f / 108f
+        val w = (h * cover.width / cover.height).coerceAtMost(size * 72f / 108f)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
         Canvas(bitmap).apply {
-            drawColor(Color.rgb(0x1B, 0x22, 0x33))
-            val h = 132f
-            val w = h * cover.width / cover.height
-            drawBitmap(cover, Rect(0, 0, cover.width, cover.height), RectF((size - w) / 2, (size - h) / 2, (size + w) / 2, (size + h) / 2), null)
+            // Behind it, the middle of the cover over the whole icon, dimmed.
+            val square = minOf(cover.width, cover.height)
+            val src = Rect((cover.width - square) / 2, (cover.height - square) / 2, (cover.width + square) / 2, (cover.height + square) / 2)
+            drawBitmap(cover, src, RectF(0f, 0f, size.toFloat(), size.toFloat()), paint)
+            drawColor(Color.argb(90, 0, 0, 0))
+            drawBitmap(cover, Rect(0, 0, cover.width, cover.height), RectF((size - w) / 2, (size - h) / 2, (size + w) / 2, (size + h) / 2), paint)
         }
         return IconCompat.createWithAdaptiveBitmap(bitmap)
     }

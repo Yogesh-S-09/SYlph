@@ -1,7 +1,10 @@
 package com.msy.sylph.core.database
 
 import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
@@ -9,7 +12,12 @@ import kotlinx.coroutines.flow.Flow
 interface BookDao {
     @Query(
         """
-        SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction
+        SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction,
+            (SELECT COUNT(*) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1) AS readCount,
+            CASE WHEN EXISTS (SELECT 1 FROM chapter_progress z WHERE z.bookKey = b.`key` AND z.read = 1 AND z.chapterIndex = 0)
+                THEN (SELECT MIN(c.chapterIndex + 1) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1
+                    AND NOT EXISTS (SELECT 1 FROM chapter_progress d WHERE d.bookKey = b.`key` AND d.read = 1 AND d.chapterIndex = c.chapterIndex + 1))
+                ELSE 0 END AS nextUnread
         FROM books b LEFT JOIN progress p ON p.bookKey = b.`key`
         ORDER BY COALESCE(b.lastReadAt, b.addedAt) DESC
         """,
@@ -18,7 +26,12 @@ interface BookDao {
 
     @Query(
         """
-        SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction
+        SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction,
+            (SELECT COUNT(*) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1) AS readCount,
+            CASE WHEN EXISTS (SELECT 1 FROM chapter_progress z WHERE z.bookKey = b.`key` AND z.read = 1 AND z.chapterIndex = 0)
+                THEN (SELECT MIN(c.chapterIndex + 1) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1
+                    AND NOT EXISTS (SELECT 1 FROM chapter_progress d WHERE d.bookKey = b.`key` AND d.read = 1 AND d.chapterIndex = c.chapterIndex + 1))
+                ELSE 0 END AS nextUnread
         FROM books b LEFT JOIN progress p ON p.bookKey = b.`key`
         WHERE b.`key` = :key
         """,
@@ -42,6 +55,30 @@ interface BookDao {
 
     @Query("DELETE FROM books WHERE `key` = :key")
     suspend fun delete(key: String)
+
+    @Query("UPDATE books SET title = :title, authors = :authors, description = :description WHERE `key` = :key")
+    suspend fun updateInfo(key: String, title: String, authors: String, description: String?)
+
+    @Query("UPDATE books SET customCoverPath = :path WHERE `key` = :key")
+    suspend fun setCustomCover(key: String, path: String?)
+
+    @Query("SELECT COUNT(*) FROM books")
+    fun observeCount(): Flow<Int>
+
+    /** Books whose every chapter is marked read. */
+    @Query(
+        """
+        SELECT COUNT(*) FROM books b WHERE b.chapterCount > 0 AND b.chapterCount <=
+            (SELECT COUNT(*) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1)
+        """,
+    )
+    fun observeCompletedCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM progress")
+    fun observeStartedCount(): Flow<Int>
+
+    @Query("SELECT COALESCE(SUM(chapterCount), 0) FROM books")
+    fun observeTotalChapters(): Flow<Int>
 }
 
 @Dao
@@ -60,12 +97,29 @@ interface ProgressDao {
 interface HistoryDao {
     @Query(
         """
-        SELECT h.*, b.title AS bookTitle, b.coverPath AS coverPath, b.chapterCount AS chapterCount
+        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount
         FROM history h JOIN books b ON b.`key` = h.bookKey
         ORDER BY h.visitedAt DESC LIMIT :limit
         """,
     )
     fun observeRecent(limit: Int = 300): Flow<List<HistoryWithBook>>
+
+    /** The latest visit of each book, newest first (History shows one row per book). */
+    @Query(
+        """
+        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount
+        FROM history h JOIN books b ON b.`key` = h.bookKey
+        WHERE h.visitedAt = (SELECT MAX(h2.visitedAt) FROM history h2 WHERE h2.bookKey = h.bookKey)
+        ORDER BY h.visitedAt DESC
+        """,
+    )
+    fun observeLatestPerBook(): Flow<List<HistoryWithBook>>
+
+    @Query("DELETE FROM history WHERE bookKey = :bookKey")
+    suspend fun deleteBook(bookKey: String)
+
+    @Query("SELECT COUNT(*) FROM history WHERE mode = :mode")
+    fun observeCount(mode: String): Flow<Int>
 
     @Query("SELECT chapterIndex FROM history WHERE bookKey = :bookKey")
     fun observeVisitedChapters(bookKey: String): Flow<List<Int>>
@@ -90,4 +144,74 @@ interface ChapterProgressDao {
 
     @Upsert
     suspend fun upsert(progress: ChapterProgressEntity)
+
+    @Query("SELECT COUNT(*) FROM chapter_progress WHERE read = 1")
+    fun observeReadCount(): Flow<Int>
+}
+
+@Dao
+interface CategoryDao {
+    @Query("SELECT * FROM categories ORDER BY sort, id")
+    fun observeAll(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories ORDER BY sort, id")
+    suspend fun all(): List<CategoryEntity>
+
+    @Query("SELECT * FROM book_categories")
+    fun observeMemberships(): Flow<List<BookCategoryEntity>>
+
+    @Query("SELECT categoryId FROM book_categories WHERE bookKey = :bookKey")
+    suspend fun categoriesOf(bookKey: String): List<Long>
+
+    @Insert
+    suspend fun insert(category: CategoryEntity): Long
+
+    @Update
+    suspend fun update(categories: List<CategoryEntity>)
+
+    @Query("DELETE FROM categories WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM book_categories WHERE bookKey IN (:bookKeys)")
+    suspend fun clearMemberships(bookKeys: List<String>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMemberships(rows: List<BookCategoryEntity>)
+}
+
+@Dao
+interface BookmarkDao {
+    @Query("SELECT * FROM bookmarks WHERE bookKey = :bookKey ORDER BY chapterIndex, blockIndex, charOffset")
+    fun observe(bookKey: String): Flow<List<BookmarkEntity>>
+
+    @Insert
+    suspend fun insert(bookmark: BookmarkEntity): Long
+
+    @Query("UPDATE bookmarks SET note = :note WHERE id = :id")
+    suspend fun setNote(id: Long, note: String)
+
+    @Query("DELETE FROM bookmarks WHERE id = :id")
+    suspend fun delete(id: Long)
+}
+
+@Dao
+interface TimeSpentDao {
+    @Query("SELECT * FROM time_spent WHERE bookKey = :bookKey AND mode = :mode")
+    suspend fun get(bookKey: String, mode: String): TimeSpentEntity?
+
+    @Upsert
+    suspend fun upsert(row: TimeSpentEntity)
+
+    @Query("SELECT COALESCE(SUM(millis), 0) FROM time_spent WHERE mode = :mode")
+    fun observeTotal(mode: String): Flow<Long>
+
+    @Query(
+        """
+        SELECT t.bookKey AS bookKey, b.title AS title, COALESCE(b.customCoverPath, b.coverPath) AS coverPath,
+            SUM(t.millis) AS millis
+        FROM time_spent t JOIN books b ON b.`key` = t.bookKey
+        GROUP BY t.bookKey ORDER BY millis DESC LIMIT :limit
+        """,
+    )
+    fun observeTopBooks(limit: Int = 5): Flow<List<BookTime>>
 }

@@ -6,9 +6,12 @@ import com.msy.sylph.core.model.InstallmentContent
 import com.msy.sylph.core.model.playback.PlaybackStatus
 import com.msy.sylph.core.model.playback.ReadingPlaybackState
 import com.msy.sylph.tts.api.FileTtsEngine
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
 
 /** "Read this chapter aloud, starting at [startBlock] / [startChar]." */
@@ -44,10 +47,23 @@ data class ListenState(
     val synthesized: Int = 0,
     val totalChunks: Int = 0,
     val error: String? = null,
+    /** Paused by a call or another app's sound; continues by itself afterwards. */
+    val interrupted: Boolean = false,
+    /**
+     * The chapter was spoken to its end and nothing follows it (the end of the book, or the
+     * sleep timer stopped at the end of the chapter). Play continues from the saved position.
+     */
+    val ended: Boolean = false,
 ) {
     val status: PlaybackStatus get() = position?.status ?: PlaybackStatus.STOPPED
     val isActive: Boolean get() = entry != null && status != PlaybackStatus.STOPPED
+
+    /** Speaking, paused or loading a chapter: active and not [ended]. */
+    val isListening: Boolean get() = isActive && !ended
 }
+
+/** A transport button pressed by the user. */
+enum class UserAction { RESUME, SKIP }
 
 /**
  * Process-wide bridge between the UI and [PlaybackService]: the UI submits requests, the
@@ -56,6 +72,9 @@ data class ListenState(
 class ListenHub {
     internal data class Submitted(val id: Long, val request: ListenRequest)
 
+    /** Whether one of the app's screens is visible (set by the app). */
+    val appVisible = MutableStateFlow(false)
+
     private val ids = AtomicLong()
     private val _requests = MutableStateFlow<Submitted?>(null)
     internal val requests: StateFlow<Submitted?> = _requests.asStateFlow()
@@ -63,17 +82,82 @@ class ListenHub {
     private val _state = MutableStateFlow(ListenState())
     val state: StateFlow<ListenState> = _state.asStateFlow()
 
+    private val _userActions = MutableSharedFlow<UserAction>(extraBufferCapacity = 8)
+
+    /** Play, next or previous pressed anywhere (app, notification, headset). */
+    val userActions: SharedFlow<UserAction> = _userActions
+
+    internal fun userAction(action: UserAction) {
+        _userActions.tryEmit(action)
+    }
+
+    private val _continueRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * Play was pressed after the chapter ended without going on (the sleep timer's "end of
+     * chapter", or the end of the book): the app decides where to continue.
+     */
+    val continueRequests: SharedFlow<Unit> = _continueRequests
+
+    internal fun requestContinue() {
+        _continueRequests.tryEmit(Unit)
+    }
+
+    private val _timerAdjustments = MutableSharedFlow<Long>(extraBufferCapacity = 8)
+
+    /** Sleep timer changes from the media notification (+/- milliseconds). */
+    val timerAdjustments: SharedFlow<Long> = _timerAdjustments
+
+    internal fun adjustTimer(deltaMs: Long) {
+        _timerAdjustments.tryEmit(deltaMs)
+    }
+
+    /** Extra line for the media notification (the sleep timer), set by the app. */
+    val notificationNote = MutableStateFlow<String?>(null)
+
+    @Volatile
+    private var ended = false
+
+    /**
+     * Called by the app when it has nothing to play after the chapter that just completed;
+     * [ListenState.ended] stays set until the next [submit].
+     */
+    fun markEnded() {
+        ended = true
+        _state.update { if (it.status == PlaybackStatus.COMPLETED) it.copy(ended = true) else it }
+    }
+
     fun submit(request: ListenRequest) {
+        ended = false
         _requests.value = Submitted(ids.incrementAndGet(), request)
     }
 
     internal fun publish(state: ListenState) {
-        _state.value = state
+        _state.value = if (ended && state.status == PlaybackStatus.COMPLETED) state.copy(ended = true) else state
     }
 }
 
 /** Implemented by the Application so [PlaybackService] can reach shared objects. */
 interface PlaybackHost {
     val listenHub: ListenHub
-    fun createTtsEngine(): FileTtsEngine
+    val speechSettings: SpeechSettingsStore
+
+    /** A speech engine using [enginePackage] (null = the system default). */
+    fun createTtsEngine(enginePackage: String?): FileTtsEngine
+
+    /**
+     * The playback service was created. When the system recreates it after killing the
+     * app's process mid-playback (e.g. ColorOS clears it when swiped from recents), the
+     * host can resume what was playing.
+     */
+    fun onPlaybackServiceCreated() {}
+
+    /**
+     * True while resuming in a process the user is not looking at. Android 15 denies audio
+     * focus to background processes, so the service starts playing without asking for focus
+     * and asks once it is a foreground service; then it calls [onAudioFocusHandled].
+     */
+    val deferAudioFocus: Boolean get() = false
+
+    fun onAudioFocusHandled() {}
 }

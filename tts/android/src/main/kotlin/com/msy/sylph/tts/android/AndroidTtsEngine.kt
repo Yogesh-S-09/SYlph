@@ -14,6 +14,7 @@ import com.msy.sylph.tts.api.Utterance
 import com.msy.sylph.tts.api.WordTiming
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +54,10 @@ class AndroidTtsEngine(
     private val sampleRates = ConcurrentHashMap<String, Int>()
     private val ranges = ConcurrentHashMap<String, MutableList<IntArray>>()
     private val sequence = AtomicLong()
+
+    /** Voice / language last applied, so they are only set when they change. */
+    private var appliedVoice: String? = null
+    private var appliedLanguage: String? = null
 
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String) = Unit
@@ -116,9 +121,7 @@ class AndroidTtsEngine(
             val done = CompletableDeferred<Unit>()
             pending[id] = done
 
-            utterance.voiceId?.let { wanted ->
-                engine.voices?.firstOrNull { it.name == wanted }?.let { engine.voice = it }
-            }
+            applyVoice(engine, utterance)
             engine.setSpeechRate(utterance.rate)
             engine.setPitch(utterance.pitch)
             output.parentFile?.mkdirs()
@@ -130,11 +133,17 @@ class AndroidTtsEngine(
             }
             try {
                 withTimeout(SYNTH_TIMEOUT_BASE_MS + utterance.text.length * SYNTH_TIMEOUT_PER_CHAR_MS) { done.await() }
-                SynthesisResult.Success(output, wavDurationMs(output), wordTimings(id, utterance.text.length))
+                SynthesisResult.Success(output, wavDurationMs(output), wordTimings(id, utterance.text.length, wavSampleRate(output)))
             } catch (e: TimeoutCancellationException) {
                 pending.remove(id)
                 engine.stop()
                 SynthesisResult.Failure("Speech synthesis timed out", e)
+            } catch (e: CancellationException) {
+                // The caller moved on (a new chapter, new settings): stop this utterance and
+                // let the cancellation through rather than reporting a failure.
+                pending.remove(id)
+                runCatching { engine.stop() }
+                throw e
             } catch (e: IllegalStateException) {
                 SynthesisResult.Failure(e.message ?: "Speech synthesis failed", e)
             } finally {
@@ -144,8 +153,34 @@ class AndroidTtsEngine(
         }
     }
 
-    private fun wordTimings(id: String, textLength: Int): List<WordTiming> {
-        val rate = sampleRates[id]?.takeIf { it > 0 } ?: return emptyList()
+    /** Picks the requested voice, else the default voice of the requested language. */
+    private fun applyVoice(engine: TextToSpeech, utterance: Utterance) {
+        val wanted = utterance.voiceId
+        if (wanted != null) {
+            if (wanted != appliedVoice) {
+                engine.voices?.firstOrNull { it.name == wanted }?.let {
+                    engine.voice = it
+                    appliedVoice = wanted
+                    appliedLanguage = null
+                }
+            }
+            return
+        }
+        val language = utterance.language
+        if (language != null && language != appliedLanguage) {
+            engine.language = java.util.Locale.forLanguageTag(language)
+            appliedLanguage = language
+            appliedVoice = null
+        } else if (language == null && (appliedVoice != null || appliedLanguage != null)) {
+            engine.defaultVoice?.let { engine.voice = it }
+            appliedVoice = null
+            appliedLanguage = null
+        }
+    }
+
+    /** [fileRate] (the WAV header's) wins over the rate the engine announced, if they differ. */
+    private fun wordTimings(id: String, textLength: Int, fileRate: Int?): List<WordTiming> {
+        val rate = fileRate?.takeIf { it > 0 } ?: sampleRates[id]?.takeIf { it > 0 } ?: return emptyList()
         val list = ranges[id] ?: return emptyList()
         val raw = synchronized(list) { list.map { it.copyOf() } }
         return decodeRanges(raw, textLength, rate)
@@ -183,6 +218,17 @@ private fun Voice.toTtsVoice() = TtsVoice(
 )
 
 /** Duration of a PCM WAV from its header, or null if it is not one. */
+/** Sample rate from a WAV header. */
+internal fun wavSampleRate(file: File): Int? = runCatching {
+    RandomAccessFile(file, "r").use { raf ->
+        val header = ByteArray(44)
+        raf.readFully(header)
+        if (String(header, 0, 4, Charsets.US_ASCII) != "RIFF") return null
+        (header[24].toInt() and 0xff) or ((header[25].toInt() and 0xff) shl 8) or
+            ((header[26].toInt() and 0xff) shl 16) or ((header[27].toInt() and 0xff) shl 24)
+    }
+}.getOrNull()
+
 internal fun wavDurationMs(file: File): Long? = runCatching {
     RandomAccessFile(file, "r").use { raf ->
         val header = ByteArray(44)

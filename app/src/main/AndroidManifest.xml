@@ -2,6 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Only for "Check for updates" (About). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- A short buzz when shaking the phone restarts the sleep timer. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Lists installed text-to-speech engines (Text-to-speech settings). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <application
         android:name=".SylphApplication"
         android:allowBackup="true"
@@ -36,6 +49,16 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.SYlph.ShortcutCard" />
+
+        <!-- Restarts the app after a backup is restored (its own short-lived process). -->
+        <activity
+            android:name=".data.RestartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:process=":restart"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 
 </manifest>

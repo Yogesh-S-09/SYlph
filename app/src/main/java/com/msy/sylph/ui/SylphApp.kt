@@ -41,14 +41,24 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.msy.sylph.SylphApplication
+import com.msy.sylph.about.AboutScreen
+import com.msy.sylph.about.LicensesScreen
+import com.msy.sylph.about.PrivacyPolicyScreen
+import com.msy.sylph.ui.more.DataScreen
+import com.msy.sylph.ui.more.MoreScreen
+import com.msy.sylph.ui.more.StatisticsScreen
+import com.msy.sylph.ui.more.StorageOnboarding
+import com.msy.sylph.ui.more.SubScreen
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
 import com.msy.sylph.core.model.playback.PlaybackStatus
 import com.msy.sylph.feature.library.BookDetailsScreen
+import com.msy.sylph.feature.library.CategoriesScreen
 import com.msy.sylph.feature.library.HistoryScreen
 import com.msy.sylph.feature.library.LibraryScreen
 import com.msy.sylph.feature.reader.ReaderScreen
+import com.msy.sylph.feature.reader.SpeechSettingsScreen
 import com.msy.sylph.playback.ListenState
 import com.msy.sylph.settings.Appearance
 import com.msy.sylph.settings.AppearanceStore
@@ -58,7 +68,15 @@ import com.msy.sylph.ui.settings.AppearanceScreen
 /** Navigation destinations. */
 private data object Home
 private data class Details(val bookKey: String)
-private data class Reader(val bookKey: String, val chapter: Int?)
+private data class Reader(val bookKey: String, val chapter: Int?, val block: Int? = null, val char: Int? = null)
+private data object AppearanceRoute
+private data object CategoriesRoute
+private data object SpeechRoute
+private data object StatisticsRoute
+private data object DataRoute
+private data object AboutRoute
+private data object LicensesRoute
+private data object PrivacyRoute
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     LIBRARY("Library", SylphIcons.Library),
@@ -78,6 +96,13 @@ fun SylphApp(
     val app = context.applicationContext as SylphApplication
     val backStack = remember { mutableStateListOf<Any>(Home) }
     val push: (Any) -> Unit = { backStack.add(it) }
+    val storage by app.storageSettings.state.collectAsStateWithLifecycle()
+
+    // First start: ask for a storage folder (or a backup to restore), like Mihon.
+    if (!storage.onboarded) {
+        StorageOnboarding(app)
+        return
+    }
 
     NavDisplay(
         backStack = backStack,
@@ -88,15 +113,17 @@ fun SylphApp(
         ),
         entryProvider = entryProvider {
             entry<Home> {
-                HomeScreen(app, appearance, store, onReplaySplash, push)
+                HomeScreen(app, push)
             }
             entry<Details> { key ->
                 BookDetailsScreen(
                     repo = app.library,
                     session = app.listening,
+                    preferences = app.libraryPrefs,
                     bookKey = key.bookKey,
                     onBack = { backStack.removeLastOrNull() },
                     onRead = { chapter -> push(Reader(key.bookKey, chapter)) },
+                    onOpenAt = { chapter, block, char -> push(Reader(key.bookKey, chapter, block, char)) },
                     onAddListenShortcut = { book ->
                         if (!ListenShortcuts.pin(context, book)) {
                             Toast.makeText(context, "Your launcher doesn't support shortcuts", Toast.LENGTH_SHORT).show()
@@ -112,7 +139,37 @@ fun SylphApp(
                     bookKey = key.bookKey,
                     chapter = key.chapter,
                     onBack = { backStack.removeLastOrNull() },
+                    block = key.block,
+                    char = key.char,
                 )
+            }
+            entry<AppearanceRoute> {
+                SubScreen("Appearance", onBack = { backStack.removeLastOrNull() }) {
+                    AppearanceScreen(appearance, store, onReplaySplash, showTitle = false)
+                }
+            }
+            entry<CategoriesRoute> {
+                SubScreen("Categories", onBack = { backStack.removeLastOrNull() }) { CategoriesScreen(app.library) }
+            }
+            entry<SpeechRoute> {
+                SubScreen("Text-to-speech", onBack = { backStack.removeLastOrNull() }) { SpeechSettingsScreen(app.speechSettings) }
+            }
+            entry<StatisticsRoute> {
+                SubScreen("Statistics", onBack = { backStack.removeLastOrNull() }) { StatisticsScreen(app.library) }
+            }
+            entry<DataRoute> {
+                SubScreen("Data and storage", onBack = { backStack.removeLastOrNull() }) { DataScreen(app) }
+            }
+            entry<AboutRoute> {
+                SubScreen("About", onBack = { backStack.removeLastOrNull() }) {
+                    AboutScreen(onOpenLicenses = { push(LicensesRoute) }, onOpenPrivacy = { push(PrivacyRoute) })
+                }
+            }
+            entry<LicensesRoute> {
+                SubScreen("Open source licenses", onBack = { backStack.removeLastOrNull() }) { LicensesScreen() }
+            }
+            entry<PrivacyRoute> {
+                SubScreen("Privacy policy", onBack = { backStack.removeLastOrNull() }) { PrivacyPolicyScreen() }
             }
         },
     )
@@ -121,9 +178,6 @@ fun SylphApp(
 @Composable
 private fun HomeScreen(
     app: SylphApplication,
-    appearance: Appearance,
-    store: AppearanceStore,
-    onReplaySplash: () -> Unit,
     push: (Any) -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.LIBRARY) }
@@ -157,6 +211,7 @@ private fun HomeScreen(
             when (tab) {
                 Tab.LIBRARY -> LibraryScreen(
                     repo = app.library,
+                    preferences = app.libraryPrefs,
                     onOpenBook = { push(Details(it)) },
                     onContinue = { push(Reader(it, null)) },
                 )
@@ -165,7 +220,14 @@ private fun HomeScreen(
                     "Browse",
                     "Sources arrive in Phase 5: OPDS catalogues, then extensions for novels, manga and video.",
                 )
-                Tab.MORE -> AppearanceScreen(appearance, store, onReplaySplash)
+                Tab.MORE -> MoreScreen(
+                    onAppearance = { push(AppearanceRoute) },
+                    onCategories = { push(CategoriesRoute) },
+                    onSpeech = { push(SpeechRoute) },
+                    onStatistics = { push(StatisticsRoute) },
+                    onData = { push(DataRoute) },
+                    onAbout = { push(AboutRoute) },
+                )
             }
         }
     }
