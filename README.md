@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.1 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
+  <b>v0.2.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
 </p>
 
 ---
@@ -32,7 +32,10 @@
 - **History** of every chapter read or listened to, grouped by day.
 - **Per-chapter progress**: every chapter remembers where you left it; finished chapters are
   faded with a check, part-read ones show how far you got. Long-press to mark read / unread.
-- **Book details** with a chapter seek bar, *go to chapter #*, and read / listening markers.
+- **Book details** with a chapter seek bar, *go to chapter #*, and read / listening markers;
+  chapter filters, sorting and a fast-scroll bar for long books.
+- **Categories**, display options, and a full-screen cover you can share, save or change.
+- **Statistics**: books started and completed, chapters read, time spent reading and listening.
 
 ### Reader
 - Real **pages** like an e-reader, not a scrolling web view: justified serif text, running
@@ -41,7 +44,10 @@
 - **Tap zones** like Mihon — L shaped, Kindle-ish, Edge, Right and left or Disabled — with
   horizontal / vertical inversion and a coloured zone map when you change them.
 - Swipe or **volume keys** to turn pages; chapters flow into each other.
-- Paper, Sepia, Night or App colours; font size, line spacing, serif / sans, justify.
+- **Search in the book**, then open the page or listen from there.
+- **Long-press to select** text: bookmark it with a note, copy it, or listen from there.
+- Paper, Sepia, Night or App colours; font size, line spacing, bundled fonts, justify; a
+  status line you set up yourself (time, battery, chapter, page, progress).
 
 ### Listening
 - Reads chapters aloud with your device's **text-to-speech** voice, in the background, with
@@ -51,6 +57,15 @@
 - Start listening from any page; continues into the next chapter automatically.
 - **Listen without opening the app**: long-press the Sylph icon → *Continue listening*, or
   add a per-book listening shortcut to your home screen from the book's ⋮ menu.
+- **Sleep timer**: presets, end of chapter or any length; warning sound and fade-out; −5 / +5
+  min in the notification; restarts on the events you choose. A **night timer** stops
+  late-night listening on its own, and **shaking the phone** just after it stops resumes.
+- Engine, language, voice, **speed and pitch**, and a **pronunciation dictionary**.
+- **Pauses for calls** and carries on afterwards.
+
+### Your data
+- A **storage folder** you choose on first start, like Mihon: a copy of every imported book
+  and automatic **backups**. Back up or restore by hand in *More → Data and storage*.
 
 ### Look and feel
 - 11 app themes (plus Material You on Android 12+), light / dark / system and pure-black AMOLED.
@@ -58,12 +73,14 @@
 
 ## Install
 
-1. Download `Sylph-0.1.apk` from the [v0.1 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.1).
+1. Download `Sylph-0.2.0.apk` from the [v0.2.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.2.0).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-> **v0.1 is a preview build signed with a debug key.** A later release will use a permanent
-> signing key; installing that one will require uninstalling this preview first (your
-> library would need to be re-imported).
+Already on 0.1 or 0.1.1? Install 0.2.0 over it; your library and progress are kept.
+
+> **v0.2.0 is a preview build signed with a debug key.** A later release will use a permanent
+> signing key; installing that one will require uninstalling this preview first, so make a
+> backup in *More → Data and storage* and restore it afterwards.
 
 Text-to-speech uses the engine installed on your phone (usually *Speech Services by
 Google*). Install or update it from the Play Store if listening reports that no engine is
@@ -98,10 +115,10 @@ media-agnostic model (`Entry`, `Installment`, `InstallmentContent`), so manga an
 can be added as new modules later.
 
 ```
-app/                 Shell: navigation, splash, mini player
+app/                 Shell: navigation, splash, mini player, More tab, backups
 core/model           Media-agnostic model (JVM)
 core/designsystem    Themes, logo, icons, shared components
-core/database        Room: books, progress, history
+core/database        Room: books, progress, history, categories, bookmarks
 core/data            Library repository, listening session
 feature/library      Library, history, book details
 feature/reader       Paginated reader, highlighting, reader settings
@@ -116,7 +133,8 @@ More detail: [docs/architecture.md](docs/architecture.md).
 ## Roadmap
 
 - [x] **0.1** — local EPUB library, paginated reader, listening with sentence and word highlight
-- [ ] Voice, speed and pitch picker, sleep timer, bookmarks, TXT import
+- [x] **0.2** — sleep timer, voice / speed / pitch settings, search, bookmarks, categories, backups
+- [ ] TXT import, images inside books
 - [ ] Windows companion: media keys, now-playing overlay, speech from the PC
 - [ ] Online sources: OPDS catalogues, then extensions
 - [ ] Manga reader and video player
