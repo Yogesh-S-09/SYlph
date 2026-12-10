@@ -18,10 +18,11 @@ navigation3 = "1.2.1"
 activityCompose = "1.8.0"
 composeBom = "2026.02.01"
 documentfile = "1.0.0"
+okhttp = "5.5.1"
+coil = "3.4.0"  # 3.5+ pulls Compose 1.11+ (the BOM pins 1.10) and needs compileSdk 37.1
 
 # --- Later phases (add to [libraries] only when a module actually needs them) ---
 # hilt         = "…"       DI
-# okhttp       = "…"       online sources + Windows companion socket
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -56,6 +57,9 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhttp" }
+coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 
 # Build-logic (convention plugins) classpath
 android-gradlePlugin = { group = "com.android.tools.build", name = "gradle", version.ref = "agp" }

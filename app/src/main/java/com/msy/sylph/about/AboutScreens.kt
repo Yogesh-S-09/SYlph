@@ -166,6 +166,17 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.3.0",
+        listOf(
+            "Browse: online catalogues (OPDS). Project Gutenberg is built in; add your own Calibre, " +
+                "Calibre-Web, Kavita or Komga server, with sign-in",
+            "Search catalogues, scroll endless lists, and download EPUBs straight into your library",
+            "Headset, Bluetooth and car play buttons resume listening even after Android stopped Sylph",
+            "A one-time prompt to keep listening with the screen off (battery optimisation)",
+            "Signed with Sylph's permanent release key; installs over earlier versions",
+        ),
+    ),
+    ChangelogEntry(
         "0.2.0",
         listOf(
             "Library categories, unread counts and a continue button on covers",
@@ -197,6 +208,8 @@ private val Licenses = listOf(
     License("Guava (ListenableFuture)", "Google", "Apache License 2.0", APACHE),
     License("Readium Kotlin Toolkit", "Readium Foundation", "BSD 3-Clause License", "https://github.com/readium/kotlin-toolkit/blob/develop/LICENSE"),
     License("jsoup", "Jonathan Hedley", "MIT License", "https://jsoup.org/license"),
+    License("OkHttp, Okio", "Square, Inc.", "Apache License 2.0", APACHE),
+    License("Coil", "Coil Contributors", "Apache License 2.0", APACHE),
     License("Material Symbols (icons)", "Google", "Apache License 2.0", APACHE),
     License("Noto Serif (font)", "Google", "SIL Open Font License 1.1", OFL),
     License("Source Sans Pro (font)", "Adobe", "SIL Open Font License 1.1", OFL),
@@ -235,15 +248,18 @@ fun PrivacyPolicyScreen() {
         PolicySection(
             "Your data stays on your device",
             "Sylph has no account, no analytics, no ads and no tracking. Your books, covers, reading " +
-                "progress, history, categories and statistics are stored only in the app's private " +
-                "storage on this device, and are removed when you uninstall Sylph.",
+                "progress, history, categories, statistics and catalogues are stored only in the app's " +
+                "private storage on this device, and are removed when you uninstall Sylph. User names " +
+                "and passwords for catalogues are never included in backups.",
         )
         PolicySection(
             "Network",
-            "Sylph connects to the internet only when you tap \"Check for updates\": it then asks " +
-                "GitHub (api.github.com) for the latest release. GitHub's own privacy statement " +
-                "applies to that request. Links you open (releases, licences, source code) open in " +
-                "your browser.",
+            "Sylph connects to the internet only when you ask it to. In Browse it loads the " +
+                "catalogues you open (Project Gutenberg, or servers you add) and downloads the books " +
+                "you choose; a catalogue's user name and password are sent only to that catalogue's " +
+                "server. \"Check for updates\" asks GitHub (api.github.com) for the latest release. " +
+                "Each site's own privacy policy applies to its requests. Links you open (releases, " +
+                "licences, source code) open in your browser.",
         )
         PolicySection(
             "Text-to-speech",
@@ -254,9 +270,11 @@ fun PrivacyPolicyScreen() {
         )
         PolicySection(
             "Permissions",
-            "Notifications: to show the playback controls while listening. Files you import, and " +
-                "images you pick as covers, are opened only through the system file picker. Saving " +
-                "a cover writes it to Pictures/Sylph.",
+            "Notifications: to show the playback controls while listening. Internet: for Browse and " +
+                "the update check. Battery optimisation: Sylph can ask Android not to stop it in the " +
+                "background, so listening isn't cut off; you decide in the system dialog. Files you " +
+                "import, and images you pick as covers, are opened only through the system file " +
+                "picker. Saving a cover writes it to Pictures/Sylph.",
         )
         PolicySection("Contact", "Questions or concerns: open an issue at ${SylphLinks.REPOSITORY}.")
     }

@@ -1,9 +1,9 @@
 # Sylph — architecture
 
-Sylph starts as a **novel reader with TTS** (Phase 0–6 of the roadmap) and is built so
-that **manga (Mihon-style), anime (Aniyomi-style) and video streaming (CloudStream-style)**
-can be added later as new modules, without rewriting the library, sources, downloads or
-settings.
+Sylph starts as a **novel reader with TTS** (Phases 0–4 of the roadmap) and is built so
+that **manga (Mihon-style, Phase 5), anime (Aniyomi-style, Phase 6) and streaming add-ons
+(Stremio / CloudStream-style, Phase 7)** can be added as new modules, without rewriting the
+library, sources, downloads or settings.
 
 ## The rule that makes that possible
 
@@ -36,10 +36,12 @@ SYlph/
 │
 ├── feature/
 │   ├── library        [Compose] Library grid, History, Book details (chapter seek bar, go to chapter #)
-│   └── reader         [Compose] Paginated reader, sentence + word highlight, reader settings
+│   ├── reader         [Compose] Paginated reader, sentence + word highlight, reader settings
+│   └── browse         [Compose] Browse tab: OPDS catalogues, search, book page, downloads into the library
 │
 ├── source/
-│   └── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
+│   ├── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
+│   └── opds           [JVM]    OPDS 1.x parser + OkHttp client: feeds, OpenSearch, sign-in errors, downloads
 │
 ├── reader/
 │   └── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
@@ -56,13 +58,14 @@ Added as each phase needs them (create the module only when it gets real code):
 ```
 core/preferences     DataStore (replaces AppearanceStore / ReaderSettingsStore)
 reader/txt           Plain-text import → InstallmentContent.Text
-sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion     (Phase 3)
-tts/windows          RemoteTtsEngine over the companion socket                     (Phase 4)
-source/local, source/opds, source/web                                              (Phase 5)
-source/extension     Extension loader: API-version check, signature, isolation     (Phase 5+)
---- later media kinds ---
-reader/manga         Pager / webtoon reader for InstallmentContent.Pages
-player/video         Media3 video player for InstallmentContent.Streams
+source/extension     Repositories, install / update, API-version + signature checks, trust  (Phase 4)
+source/js            QuickJS plugin host: LNReader plugins, later SkyStream plugins          (Phase 4)
+reader/manga         Pager / webtoon reader for InstallmentContent.Pages                     (Phase 5)
+source/mihon         Compatibility layer for Mihon / Aniyomi extension APKs                  (Phase 5–6)
+player/video         Media3 video player for InstallmentContent.Streams, "open in" players  (Phase 6)
+source/stremio       Stremio add-on protocol (HTTP JSON)                                     (Phase 7)
+sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion              (Phase 8)
+tts/windows          RemoteTtsEngine over the companion socket                               (Phase 8)
 ```
 
 ### Dependency rules
@@ -73,6 +76,9 @@ player/video         Media3 video player for InstallmentContent.Streams
 - Feature modules depend on `api` modules, never on each other or on implementations.
 - Only `:app` (later: a DI graph) knows concrete implementations.
 - `SOURCE_API_VERSION` gates extension loading; bump it on breaking contract changes.
+- One deliberate exception: `:feature:browse` uses `:source:opds` directly. OPDS catalogues
+  are navigated like folders, which the `Source` contracts don't model; when extensions
+  arrive (Phase 4) Browse gains a sources section built on `:source:api`.
 
 ## Sources & extensions
 

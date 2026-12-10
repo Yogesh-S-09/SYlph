@@ -5,9 +5,11 @@ import android.content.Intent
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -31,6 +33,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * and Bluetooth controls. Speech is produced by [SpeechFeeder] from requests on the
  * [ListenHub].
  */
+@OptIn(UnstableApi::class) // ForwardingPlayer, button slots and playback resumption are "unstable" in Media3.
 class PlaybackService : MediaSessionService() {
 
     private val scope = MainScope()
@@ -217,6 +220,20 @@ class PlaybackService : MediaSessionService() {
             }
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
+
+        /**
+         * Play with nothing loaded: a headset, Bluetooth or car button after Android stopped the
+         * app (the media button receiver started this service), or play after speech stopped.
+         * Speech is made chapter by chapter, so there is no playlist to hand back: an empty one
+         * lets the play command through, and the feeder, with nothing loaded, asks the app to
+         * continue the last book from its saved position.
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+            Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET))
     }
 
     private companion object {

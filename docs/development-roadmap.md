@@ -2,6 +2,14 @@
 
 Estimates assume one developer, roughly full-time. See `architecture.md` for module boundaries.
 
+Order of work: **Browse (0.3) → web novels (0.4) → manga (0.5) → anime (0.6) → streaming
+add-ons (0.7) → Windows companion (0.8) → 1.0.** Web novels come before manga because they
+feed Sylph's core (reading aloud) and build the extension machinery — repositories,
+install / update, trust prompts — that manga and anime extensions then reuse.
+
+Sylph ships **no extensions and no repositories**. You add the repositories you choose,
+as in Mihon. Respect each site's terms and copyright.
+
 ## Done — project foundation
 - [x] Multi-module Gradle build with convention plugins (`build-logic/`)
 - [x] Media-agnostic model (`Entry`, `Installment`, `InstallmentContent`, `MediaKind`)
@@ -18,9 +26,8 @@ Estimates assume one developer, roughly full-time. See `architecture.md` for mod
 - [x] Media3 `MediaSessionService` plays the chunks, 3 ahead of playback (`:playback`); media notification,
       lock screen and headset keys work; cover art sent as bytes
 - [x] Listen tab: open EPUB → chapters → play / pause / skip / stop, reopens the last book
-- [ ] Windows SMTC media keys + overlay → moved to Phase 3 (needs the companion app)
 
-## Done — Phase 1: local library and reader
+## Done — Phase 1: local library and reader (0.1, 0.1.1)
 - [x] Room library (`core/database`, `core/data`): import several EPUBs at once, remove books
 - [x] Resume: chapter + paragraph + character, saved by reading and by listening
 - [x] History tab: chapters read / listened, grouped by day, remove or clear
@@ -29,24 +36,101 @@ Estimates assume one developer, roughly full-time. See `architecture.md` for mod
       Paper / Sepia / Night / App themes, size, spacing, serif, justify
 - [x] Listening highlight: spoken sentence + animated word marker; pages follow the voice;
       auto-continue to the next chapter; mini player on the home screen
-- [ ] TXT import, bookmarks, DataStore for preferences, DI framework (deferred; manual DI is enough so far)
+- [x] Listening shortcuts (launcher and per book), per-chapter progress
 
-## Phase 2 — Android TTS (1–2 weeks)
-Voice picker, speed / pitch, sleep timer, playback restore after process death, audio focus polish.
+## Done — Phase 2: listening and library (0.2)
+- [x] Engine, language, voice, speed and pitch; pronunciation dictionary
+- [x] Sleep timer with warning sound, fade-out, ±5 min in the notification, restart events;
+      night timer; shake to resume
+- [x] Pause for calls, audio focus, playback restored after the process is killed
+- [x] Search in the book, text selection, bookmarks with notes
+- [x] Categories, display options, chapter filters, statistics, cover viewer
+- [x] Storage folder, automatic backups, backup and restore by hand; About and update check
 
-## Phase 3 — Windows companion (1–2 weeks)
-`sync/protocol`, QR pairing, authenticated WebSocket, media-key forwarding, metadata + artwork, state sync.
+## Phase 3 — Browse: OPDS catalogues (0.3) — in progress
+- [x] `source/opds`: OPDS 1.x parser — navigation and acquisition feeds, covers and
+      thumbnails (inline `data:` images too), paging, OpenSearch; readable errors for web
+      pages, sign-in and network failures
+- [x] Browse tab: catalogue list with Project Gutenberg preset; add your own server
+      (Calibre, Calibre-Web, Kavita, Komga) with Basic sign-in kept out of backups
+- [x] Search, endless lists, book page with editions (smallest EPUB first), download
+      straight into the library, "In your library" / Open
+- [x] Background listening: headset, Bluetooth and car play buttons restart listening after
+      Android has killed the app (media button receiver + playback resumption)
+- [x] One-time prompt to turn off battery optimisation; ColorOS / realme / OnePlus hint for
+      "Allow background activity"; status in Text-to-speech › Behaviour
+- [x] Permanent release key: the preview certificate moved into a password-protected
+      keystore, so 0.3 installs over 0.1–0.2 (`scripts/setup-release-signing.ps1`)
+- [ ] OPDS 2 (JSON) — Project Gutenberg plans to retire its OPDS 1 feeds
+- [ ] Digest sign-in (Calibre's default), facets (sort / filter), downloads that survive the
+      app being closed (WorkManager)
 
-## Phase 4 — Windows TTS (1–2 weeks)
-`tts/windows` RemoteTtsEngine, voice enumeration, paragraph sync, engine switch mid-chapter.
+## Phase 4 — Web novels (0.4, 3–4 weeks)
+Online novels, read and listened to like EPUBs.
+- [ ] `source/extension`: repositories (add by URL), install / update / remove, version and
+      signature checks, a trust prompt per repository; shared by every later phase
+- [ ] JavaScript plugin host (QuickJS) with a fetch / HTML-parse / storage bridge
+- [ ] LNReader-compatible plugins: popular, latest, search, filters, novel details, chapter
+      list, chapter text → `InstallmentContent.Text`
+- [ ] Library entries from sources: update check, new-chapter badges, Updates list
+- [ ] Download chapters for offline reading and listening; WebView sign-in / Cloudflare
+      check for sites that need it
+- [ ] Listening streams across online chapters (prefetch the next one)
 
-## Phase 5 — online sources (2–3 weeks)
-`source/local`, `source/opds`, `source/web`, downloads (WorkManager), extension loader.
+## Phase 5 — Manga (0.5, 4–6 weeks)
+In the spirit of Mihon / TachiyomiSY.
+- [ ] **Library switcher:** press *Library* again to choose **Novels · Manga · Anime**;
+      Library, History and Browse follow the choice (Updates per kind)
+- [ ] `reader/manga`: paged (left-to-right, right-to-left, vertical), long strip / webtoon,
+      zoom, double pages, crop borders, tap zones shared with the novel reader, preloading
+- [ ] Local manga: folders, CBZ / ZIP, CBR, EPUB comics
+- [ ] Comics from your own server: Komga, Kavita, Suwayomi (OPDS + page streaming, OPDS-PSE)
+- [ ] MangaDex as a built-in source
+- [ ] Mihon extensions: load extension APKs built for Mihon (`tachiyomi.extension`) through
+      a compatibility layer for their source / network APIs; extension preferences;
+      repositories added by the user
+- [ ] Chapter downloads, read markers, "mark previous as read", per-series reading mode
+- [ ] SY-style extras: merged entries, saved searches, reading-mode defaults per source
 
-## Phase 6 — polish (1–2 weeks)
-Reconnection, ColorOS background limits, playback restore, performance, packaging.
+## Phase 6 — Anime (0.6, 4–6 weeks)
+In the spirit of Aniyomi forks such as Anikku and Animetail.
+- [ ] Player on Media3 ExoPlayer: HLS (m3u8), DASH and progressive streams, request
+      headers, quality / audio / subtitle tracks (SRT, VTT, embedded), speed, gestures for
+      seek / brightness / volume, picture-in-picture, resume position
+- [ ] **Open in another player:** VLC, Just Player, MX Player, mpv or any app that plays
+      m3u8 — with title, start position, subtitles and headers where the player accepts
+      them; the returned position marks the episode watched
+- [ ] Anime extensions built for Aniyomi and its forks (`tachiyomi.animeextension`) through
+      the same compatibility layer as manga; video hosters and quality choice
+- [ ] Episode downloads (Media3 downloads for HLS), seen markers, next-episode autoplay
+- [ ] AniSkip: skip openings and endings
 
-## Later — more media kinds
-- Manga: `reader/manga` + `MangaSource` extensions
-- Anime / video: `player/video` (Media3) + `VideoSource` extensions, subtitles
-- Tracking services, backup/restore, cloud sync
+## Phase 7 — Streaming add-ons (0.7, 3–5 weeks)
+- [ ] **Stremio add-ons** (HTTP JSON protocol — no code runs on the phone): install by
+      manifest URL; catalogues, details, streams and subtitles; plays streams that are web
+      addresses (HTTP / HLS). Torrent streams are not planned.
+- [ ] **Jellyfin** (and Emby) servers for your own films, series and books
+- [ ] **SkyStream** plugins (JavaScript) on the Phase 4 plugin host
+- [ ] **CloudStream** plugins (`.cs3`, Kotlin / dex): needs a licence decision first —
+      CloudStream and its plugin API are GPL-3.0 while Sylph is Apache-2.0, so a
+      compatibility layer would be written from scratch against the published API or
+      shipped as a separate GPL add-on
+- [ ] Tracking: AniList, MyAnimeList, Kitsu, MangaUpdates (sync progress for manga, anime
+      and web novels)
+
+## Phase 8 — Windows companion (0.8, 2–4 weeks)
+- [ ] `sync/protocol`, QR pairing, authenticated WebSocket
+- [ ] Media keys on the PC, now-playing overlay, metadata and artwork, state sync
+- [ ] `tts/windows` RemoteTtsEngine: Windows voices, paragraph sync, engine switch mid-chapter
+
+## 1.0 — polish (2–3 weeks)
+- [ ] Chapters from the book's table of contents, not its files (Project Gutenberg books
+      pack several chapters per file)
+- [ ] Images inside books, TXT import
+- [ ] Reconnection and background limits on more phone brands; performance pass
+- [ ] Accessibility (TalkBack) and translations
+- [ ] Opt-in crash reports, release automation (signed builds from CI)
+- [ ] Store listing: Google Play refuses uploads signed with a debug certificate
+      ("CN=Android Debug"), which the permanent key keeps. Before a Play release, check
+      whether Play App Signing accepts it as the app signing key behind a new upload key;
+      if not, Play needs a new key. GitHub releases are unaffected.

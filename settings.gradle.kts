@@ -36,6 +36,8 @@ include(":core:data")
 
 // Source framework — media-agnostic contracts every provider/extension implements
 include(":source:api")
+// OPDS catalogues (Project Gutenberg, Calibre, Kavita, Komga …): feeds, search, downloads
+include(":source:opds")
 
 // Text-to-speech contracts (Android engine + Windows companion engine implement these)
 include(":tts:api")
@@ -50,3 +52,4 @@ include(":playback")
 // Features — one module per top-level area
 include(":feature:library")
 include(":feature:reader")
+include(":feature:browse")

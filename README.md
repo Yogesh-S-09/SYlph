@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.2.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
+  <b>v0.3.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
 </p>
 
 ---
@@ -22,6 +22,8 @@
 | <img src="docs/screenshots/library.png" width="240" /> | <img src="docs/screenshots/details.png" width="240" /> | <img src="docs/screenshots/reader.png" width="240" /> |
 | **Listening** | **Reader settings** | **History** |
 | <img src="docs/screenshots/listening.png" width="240" /> | <img src="docs/screenshots/tap-zones.png" width="240" /> | <img src="docs/screenshots/history.png" width="240" /> |
+| **Browse** | **Catalogue** | **Download** |
+| <img src="docs/screenshots/browse.png" width="240" /> | <img src="docs/screenshots/catalogue.png" width="240" /> | <img src="docs/screenshots/catalogue-book.png" width="240" /> |
 
 ## Features
 
@@ -36,6 +38,13 @@
   chapter filters, sorting and a fast-scroll bar for long books.
 - **Categories**, display options, and a full-screen cover you can share, save or change.
 - **Statistics**: books started and completed, chapters read, time spent reading and listening.
+
+### Browse
+- **Online catalogues (OPDS)**: Project Gutenberg is built in; add your own **Calibre**,
+  **Calibre-Web**, **Kavita** or **Komga** server, with a user name and password if it asks
+  for one (kept on the phone, never in backups).
+- Browse, search and scroll endless lists; each book has a page with its cover, details and
+  every EPUB edition, smallest first. **Download** puts it straight into your library.
 
 ### Reader
 - Real **pages** like an e-reader, not a scrolling web view: justified serif text, running
@@ -62,6 +71,10 @@
   late-night listening on its own, and **shaking the phone** just after it stops resumes.
 - Engine, language, voice, **speed and pitch**, and a **pronunciation dictionary**.
 - **Pauses for calls** and carries on afterwards.
+- **Keeps going after Android stops the app**: press play on your headset, Bluetooth
+  device or car and Sylph carries on where you left off. A one-time prompt (and
+  *Text-to-speech › Behaviour*) turns off battery optimisation so speech isn't cut off with
+  the screen off.
 
 ### Your data
 - A **storage folder** you choose on first start, like Mihon: a copy of every imported book
@@ -73,14 +86,14 @@
 
 ## Install
 
-1. Download `Sylph-0.2.0.apk` from the [v0.2.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.2.0).
+1. Download `Sylph-0.3.0.apk` from the [v0.3.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.3.0).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1 or 0.1.1? Install 0.2.0 over it; your library and progress are kept.
+Already on 0.1, 0.1.1 or 0.2.0? Install 0.3.0 over it; your library and progress are kept.
 
-> **v0.2.0 is a preview build signed with a debug key.** A later release will use a permanent
-> signing key; installing that one will require uninstalling this preview first, so make a
-> backup in *More → Data and storage* and restore it afterwards.
+> From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
+> the previews were signed with, so you don't need to uninstall anything (the earlier note
+> about uninstalling no longer applies).
 
 Text-to-speech uses the engine installed on your phone (usually *Speech Services by
 Google*). Install or update it from the Play Store if listening reports that no engine is
@@ -98,6 +111,10 @@ cd SYlph
 ```
 
 Or open the folder in Android Studio, pick a device and press **Run**.
+
+Release builds are signed only when `keystore.properties` exists in the project folder
+(it is git-ignored). `scripts/setup-release-signing.ps1` creates it; without it,
+`assembleRelease` produces an unsigned APK.
 
 The Gradle daemon runs on JDK 25 (Android Studio's bundled runtime). If Gradle tries to
 download a JDK and fails, point it at Android Studio's runtime in
@@ -122,10 +139,12 @@ core/database        Room: books, progress, history, categories, bookmarks
 core/data            Library repository, listening session
 feature/library      Library, history, book details
 feature/reader       Paginated reader, highlighting, reader settings
+feature/browse       Browse tab: OPDS catalogues, search, downloads
 reader/epub          Readium-based EPUB import
 tts/api, tts/android Speech engine contracts and the Android engine
 playback             Media3 session that plays synthesised speech
 source/api           Source / extension contracts (for later online sources)
+source/opds          OPDS 1.x client and parser (JVM)
 ```
 
 More detail: [docs/architecture.md](docs/architecture.md).
@@ -134,10 +153,15 @@ More detail: [docs/architecture.md](docs/architecture.md).
 
 - [x] **0.1** — local EPUB library, paginated reader, listening with sentence and word highlight
 - [x] **0.2** — sleep timer, voice / speed / pitch settings, search, bookmarks, categories, backups
-- [ ] TXT import, images inside books
-- [ ] Windows companion: media keys, now-playing overlay, speech from the PC
-- [ ] Online sources: OPDS catalogues, then extensions
-- [ ] Manga reader and video player
+- [x] **0.3** — Browse: OPDS catalogues and downloads; listening survives Android stopping the app
+- [ ] **0.4** — web novels: LNReader-style plugins, read and listened to like EPUBs
+- [ ] **0.5** — manga: press *Library* again to switch Novels · Manga · Anime; manga reader,
+      local and server comics, Mihon extensions
+- [ ] **0.6** — anime: ExoPlayer player, *open in* VLC / Just Player / MX / mpv, Aniyomi-style
+      extensions
+- [ ] **0.7** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins, trackers
+- [ ] **0.8** — Windows companion: media keys, now-playing overlay, speech from the PC
+- [ ] **1.0** — chapters from the table of contents, images in books, TXT, accessibility
 
 See [docs/development-roadmap.md](docs/development-roadmap.md).
 

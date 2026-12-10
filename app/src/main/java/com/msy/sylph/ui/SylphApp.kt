@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,7 +31,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,15 +49,19 @@ import com.msy.sylph.ui.more.StorageOnboarding
 import com.msy.sylph.ui.more.SubScreen
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
-import com.msy.sylph.core.designsystem.logo.SylphLogo
 import com.msy.sylph.core.model.playback.PlaybackStatus
+import com.msy.sylph.feature.browse.BrowseScreen
+import com.msy.sylph.feature.browse.FeedScreen
+import com.msy.sylph.feature.browse.PublicationScreen
 import com.msy.sylph.feature.library.BookDetailsScreen
 import com.msy.sylph.feature.library.CategoriesScreen
 import com.msy.sylph.feature.library.HistoryScreen
 import com.msy.sylph.feature.library.LibraryScreen
+import com.msy.sylph.feature.reader.BackgroundListeningPrompt
 import com.msy.sylph.feature.reader.ReaderScreen
 import com.msy.sylph.feature.reader.SpeechSettingsScreen
 import com.msy.sylph.playback.ListenState
+import com.msy.sylph.source.opds.OpdsEntry
 import com.msy.sylph.settings.Appearance
 import com.msy.sylph.settings.AppearanceStore
 import com.msy.sylph.shortcut.ListenShortcuts
@@ -77,6 +79,19 @@ private data object DataRoute
 private data object AboutRoute
 private data object LicensesRoute
 private data object PrivacyRoute
+
+/**
+ * A catalogue page; [nonce] keeps two visits of the same page apart on the back stack. The
+ * short [toString] matters: Navigation 3 keys each screen's saved state by it, and entries
+ * can carry long summaries and inline images.
+ */
+private data class CatalogueFeed(val catalogueId: String, val url: String, val title: String, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "CatalogueFeed($nonce)"
+}
+
+private data class CataloguePublication(val catalogueId: String, val editions: List<OpdsEntry>, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "CataloguePublication($nonce)"
+}
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     LIBRARY("Library", SylphIcons.Library),
@@ -168,11 +183,36 @@ fun SylphApp(
             entry<LicensesRoute> {
                 SubScreen("Open source licenses", onBack = { backStack.removeLastOrNull() }) { LicensesScreen() }
             }
+            entry<CatalogueFeed> { key ->
+                FeedScreen(
+                    browse = app.browse,
+                    catalogueId = key.catalogueId,
+                    url = key.url,
+                    title = key.title,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenFeed = { url, title -> push(CatalogueFeed(key.catalogueId, url, title)) },
+                    onOpenPublication = { editions -> push(CataloguePublication(key.catalogueId, editions)) },
+                    onOpenBook = { push(Details(it)) },
+                )
+            }
+            entry<CataloguePublication> { key ->
+                PublicationScreen(
+                    browse = app.browse,
+                    editions = key.editions,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenFeed = { url, title -> push(CatalogueFeed(key.catalogueId, url, title)) },
+                    onOpenBook = { push(Details(it)) },
+                )
+            }
             entry<PrivacyRoute> {
                 SubScreen("Privacy policy", onBack = { backStack.removeLastOrNull() }) { PrivacyPolicyScreen() }
             }
         },
     )
+
+    // The first time speech plays while battery optimisation still applies, ask to be left out.
+    val listen by app.listening.state.collectAsStateWithLifecycle()
+    BackgroundListeningPrompt(playing = listen.status == PlaybackStatus.PLAYING)
 }
 
 @Composable
@@ -216,10 +256,7 @@ private fun HomeScreen(
                     onContinue = { push(Reader(it, null)) },
                 )
                 Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) })
-                Tab.BROWSE -> ComingSoon(
-                    "Browse",
-                    "Sources arrive in Phase 5: OPDS catalogues, then extensions for novels, manga and video.",
-                )
+                Tab.BROWSE -> BrowseScreen(app.browse, onOpen = { c -> push(CatalogueFeed(c.id, c.url, c.title)) })
                 Tab.MORE -> MoreScreen(
                     onAppearance = { push(AppearanceRoute) },
                     onCategories = { push(CategoriesRoute) },
@@ -266,23 +303,5 @@ private fun MiniPlayer(listen: ListenState, onOpen: () -> Unit, onTogglePause: (
                 IconButton(onClick = onStop) { Icon(SylphIcons.Close, contentDescription = "Stop listening") }
             }
         }
-    }
-}
-
-@Composable
-private fun ComingSoon(title: String, message: String) {
-    Column(
-        Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        SylphLogo(Modifier.size(112.dp), showBadge = true)
-        Text(title, style = MaterialTheme.typography.headlineSmall)
-        Text(
-            message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
     }
 }

@@ -2,8 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Only for "Check for updates" (About). -->
+    <!-- "Check for updates" (About) and Browse: online catalogues and downloads. -->
     <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Asks to be left out of battery optimisation, so speech isn't stopped with the screen off. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- A short buzz when shaking the phone restarts the sleep timer. -->
     <uses-permission android:name="android.permission.VIBRATE" />
@@ -24,7 +27,10 @@
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.SYlph">
+        android:theme="@style/Theme.SYlph"
+        android:usesCleartextTraffic="true">
+        <!-- Cleartext (http) is allowed for catalogues on a home network: Calibre, Kavita and
+             Komga servers usually have no https there. Everything Sylph itself contacts is https. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"

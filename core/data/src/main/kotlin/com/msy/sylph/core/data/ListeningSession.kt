@@ -1,5 +1,6 @@
 package com.msy.sylph.core.data
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
@@ -554,6 +555,7 @@ class ListeningSession(
     }
 
     /** A short vibration: the shake was noticed. */
+    @SuppressLint("MissingPermission") // VIBRATE is declared in the app's manifest.
     private fun buzz() {
         val vibrator = if (Build.VERSION.SDK_INT >= 31) {
             appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator

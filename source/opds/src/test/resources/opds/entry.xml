@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<entry xmlns="http://www.w3.org/2005/Atom">
+  <title>Single Entry</title>
+  <id>urn:x:1</id>
+  <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip; charset=binary" href="book.epub"/>
+</entry>

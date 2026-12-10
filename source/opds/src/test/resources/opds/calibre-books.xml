@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>calibre:catalog:books</id>
+  <title>By newest</title>
+  <icon>/favicon.png</icon>
+  <link rel="start" type="application/atom+xml;profile=opds-catalog;kind=navigation" href="/opds"/>
+  <link rel="search" type="application/atom+xml" href="/opds/search/{searchTerms}"/>
+  <link rel="next" type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="/opds/navcatalog/4f6e6577657374?offset=25"/>
+  <entry>
+    <title>The Hobbit</title>
+    <author><name>J. R. R. Tolkien</name></author>
+    <id>urn:uuid:5f7c8e2a-1111-4c2d-9b1a-000000000001</id>
+    <updated>2026-01-02T10:00:00+00:00</updated>
+    <dc:language>eng</dc:language>
+    <dc:publisher>Allen &amp; Unwin</dc:publisher>
+    <dc:issued>1937</dc:issued>
+    <category term="Fantasy" label="Fantasy"/>
+    <summary type="html">&lt;p&gt;In a hole in the ground there lived a &lt;i&gt;hobbit&lt;/i&gt;.&lt;/p&gt;&lt;p&gt;Second   paragraph.&lt;br/&gt;Next line.&lt;/p&gt;</summary>
+    <link type="application/epub+zip" rel="http://opds-spec.org/acquisition" href="/get/epub/12/Calibre Library" length="1234567"/>
+    <link type="application/pdf" rel="http://opds-spec.org/acquisition" href="/get/pdf/12/Calibre Library"/>
+    <link type="image/jpeg" rel="http://opds-spec.org/cover" href="/get/cover/12/Calibre Library"/>
+    <link type="image/jpeg" rel="http://opds-spec.org/thumbnail" href="/get/thumb/12/Calibre Library"/>
+    <link type="application/atom+xml;type=entry;profile=opds-catalog" rel="alternate" href="/opds/book/12"/>
+  </entry>
+  <entry>
+    <title>Fantasy</title>
+    <id>calibre:category:fantasy</id>
+    <content type="text">42 books</content>
+    <link type="application/atom+xml;profile=opds-catalog;kind=acquisition" href="/opds/category/fantasy"/>
+  </entry>
+</feed>

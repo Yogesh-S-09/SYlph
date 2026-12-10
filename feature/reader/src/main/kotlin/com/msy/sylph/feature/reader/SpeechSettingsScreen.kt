@@ -232,6 +232,23 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
                         "Pause while a notification sound plays, instead of only lowering the volume",
                         s.pauseOnNotification,
                     ) { v -> store.update { it.copy(pauseOnNotification = v) } }
+                    Section("Screen off")
+                    val unrestricted = rememberUnrestricted()
+                    Choice(
+                        "Battery optimisation",
+                        if (unrestricted) {
+                            "Off for Sylph: speech keeps playing with the screen off"
+                        } else {
+                            "On: your phone may stop speech in the background. Tap to turn it off for Sylph"
+                        },
+                    ) {
+                        if (unrestricted) BackgroundListening.openOptimisationList(context) else BackgroundListening.requestUnrestricted(context)
+                    }
+                    if (BackgroundListening.hasBackgroundActivitySwitch) {
+                        Choice("Allow background activity", "Open App info › Battery usage and turn it on") {
+                            BackgroundListening.openAppInfo(context)
+                        }
+                    }
                 }
             }
             Spacer(Modifier.padding(bottom = 24.dp))

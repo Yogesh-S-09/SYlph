@@ -101,16 +101,22 @@ class LibraryRepository(
         var imported = 0
         val failures = mutableListOf<String>()
         for (uri in uris) {
-            epubs.import(uri)
-                .onSuccess { book ->
-                    register(book)
-                    lock.withLock { if (book.entry.key !in openBooks) openBooks[book.entry.key] = book else book.close() }
-                    imported++
-                    runCatching { onImported?.invoke(book.entry.key, book.entry.title) }
-                }
+            importOne(uri)
+                .onSuccess { imported++ }
                 .onFailure { failures += (uri.lastPathSegment ?: uri.toString()) + ": " + (it.message ?: "failed") }
         }
         return ImportSummary(imported, failures)
+    }
+
+    /**
+     * Imports one EPUB (a picked file, or a download) and returns the book's key. The same
+     * book imported again keeps its key, progress and history.
+     */
+    suspend fun importOne(uri: Uri): Result<String> = epubs.import(uri).map { book ->
+        register(book)
+        lock.withLock { if (book.entry.key !in openBooks) openBooks[book.entry.key] = book else book.close() }
+        runCatching { onImported?.invoke(book.entry.key, book.entry.title) }
+        book.entry.key
     }
 
     /** Adds books that are on disk but not in the database (e.g. imported by Phase 0). */

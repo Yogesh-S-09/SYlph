@@ -245,7 +245,8 @@ class BackupManager(
         private const val DAY_MS = 24 * 60 * 60 * 1000L
 
         /** Settings that travel with a backup (not the storage folder or playback state). */
-        private val PREFS = listOf("appearance", "library", "reader", "speech")
+        // Not "browse_secrets": catalogue passwords stay on the device.
+        private val PREFS = listOf("appearance", "library", "reader", "speech", "browse")
 
         /**
          * Applies a staged restore. Call first thing on start, before the database or any
