@@ -5,13 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.io.File
 
 /** Storage and backup preferences ("storage"). */
 data class StorageState(
@@ -134,6 +135,53 @@ class StorageFolder(context: Context, private val settings: StorageSettings) {
         }.getOrDefault(false)
         if (ok) settings.setMirrored(id, target.name ?: name) else target.delete()
         ok
+    }
+
+    /**
+     * Puts the [missing] book files back (each named by the sha1 of its content, as the app
+     * keeps them) from the copies in `books/`: the copy recorded for each book first, then every
+     * other EPUB there (renamed, or the record was lost). A file is only taken if its content
+     * matches. Returns the files put back.
+     */
+    suspend fun restoreBooks(missing: Collection<File>): List<File> = withContext(Dispatchers.IO) {
+        val dir = root()?.findFile(BOOKS)?.takeIf { it.isDirectory } ?: return@withContext emptyList()
+        val wanted = missing.associateBy { it.nameWithoutExtension }.toMutableMap()
+        val copies = dir.listFiles().filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+        val byName = copies.associateBy { it.name }
+        val recorded = wanted.keys.mapNotNull { id -> settings.mirroredName(id)?.let(byName::get) }
+        val restored = mutableListOf<File>()
+        for (copy in (recorded + copies).distinctBy { it.uri }) {
+            if (wanted.isEmpty()) break
+            val id = runCatching { sha1Of(copy.uri) }.getOrNull() ?: continue
+            val target = wanted[id] ?: continue
+            val ok = runCatching {
+                target.parentFile?.mkdirs()
+                val part = File(target.parentFile, target.name + ".part")
+                resolver.openInputStream(copy.uri)?.use { i -> part.outputStream().use { i.copyTo(it) } } ?: error("cannot read")
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+            }.isSuccess
+            if (!ok) continue
+            wanted.remove(id)
+            restored += target
+            copy.name?.let { settings.setMirrored(id, it) }
+        }
+        restored
+    }
+
+    private fun sha1Of(uri: Uri): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        resolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        } ?: error("cannot read $uri")
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     /** The copy of book [id] in `books/`, if there is one. */

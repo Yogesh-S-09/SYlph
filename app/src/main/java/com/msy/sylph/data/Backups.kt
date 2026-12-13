@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import com.msy.sylph.core.data.WebKey
 import com.msy.sylph.core.database.SylphDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -71,8 +72,13 @@ class BackupManager(
                     "books",
                     JSONArray().apply {
                         books.forEach { (key, title) ->
-                            val id = File(key).nameWithoutExtension
-                            put(JSONObject().put("key", key).put("id", id).put("title", title).put("folderName", settings.mirroredName(id)))
+                            // Online novels have no file: their details come with the backup, their chapters from the source.
+                            val online = WebKey.isWeb(key)
+                            val id = if (online) "" else File(key).nameWithoutExtension
+                            put(
+                                JSONObject().put("key", key).put("id", id).put("title", title)
+                                    .put("folderName", if (online) null else settings.mirroredName(id)),
+                            )
                         }
                     },
                 )
@@ -85,6 +91,16 @@ class BackupManager(
                 if (f.extension == "png" || (includeBooks && f.extension == "epub")) zip.putFile("files/books/${f.name}", f)
             }
             File(filesDir, "covers").listFiles()?.forEach { f -> zip.putFile("files/covers/${f.name}", f) }
+            // Online novels: details, chapter lists (their order is what progress refers to) and
+            // covers. Not the downloaded chapters, which can be fetched again.
+            File(filesDir, "web").listFiles()?.forEach { dir ->
+                for (name in listOf("novel.json", "cover")) zip.putFile("files/web/${dir.name}/$name", File(dir, name))
+            }
+            // Web novel sources: the repositories and the installed plugins with their settings.
+            val sources = File(filesDir, "lnreader")
+            sources.walkTopDown().filter { it.isFile && it.extension != "tmp" }.forEach { f ->
+                zip.putFile("files/lnreader/" + f.relativeTo(sources).invariantSeparatorsPath, f)
+            }
         }
         snapshot.delete()
     }
@@ -152,6 +168,7 @@ class BackupManager(
 
                 val missing = mutableListOf<String>()
                 for (book in info.books) {
+                    if (WebKey.isWeb(book.key) || book.id.isEmpty()) continue
                     val inApp = File(filesDir, "books/${book.id}.epub").exists()
                     val staged = File(stage, "files/books/${book.id}.epub")
                     if (inApp || staged.exists()) continue
@@ -162,7 +179,8 @@ class BackupManager(
                     }.getOrDefault(false)
                     if (!ok) missing += book.title
                 }
-                File(stage, READY).writeText(oldFilesDir)
+                // Applied at the next start only once the user confirms (see commitStagedRestore).
+                File(stage, STAGED).writeText(oldFilesDir)
                 StagedRestore(info, missing)
             } catch (e: Throwable) {
                 stage.deleteRecursively()
@@ -173,6 +191,16 @@ class BackupManager(
 
     fun cancelStagedRestore() {
         File(filesDir, STAGE).deleteRecursively()
+    }
+
+    /**
+     * The user confirmed the staged restore ("Restart now"): it is applied at the next start.
+     * A staging nobody confirmed (the dialog was lost) is thrown away at the next start instead.
+     */
+    fun commitStagedRestore(): Boolean {
+        val stage = File(filesDir, STAGE)
+        val staged = File(stage, STAGED)
+        return staged.exists() && staged.renameTo(File(stage, READY))
     }
 
     /** A consistent copy of the database (VACUUM INTO, else checkpoint and copy). */
@@ -241,6 +269,7 @@ class BackupManager(
         private const val DB_NAME = "sylph.db"
         private const val STAGE = "restore-pending"
         private const val READY = "READY"
+        private const val STAGED = "STAGED"
         private const val AUTO_PREFIX = "sylph-auto-"
         private const val DAY_MS = 24 * 60 * 60 * 1000L
 

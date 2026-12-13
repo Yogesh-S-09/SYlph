@@ -4,9 +4,12 @@ plugins {
 
 dependencies {
     api(project(":source:opds"))
+    api(project(":source:lnreader"))
     implementation(project(":core:data"))
     implementation(project(":core:designsystem"))
     implementation(libs.coil.compose)
+    // Request headers for covers (sources often need a Referer).
+    implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

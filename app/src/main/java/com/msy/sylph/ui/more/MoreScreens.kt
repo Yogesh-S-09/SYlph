@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -23,6 +26,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -32,11 +36,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.LibraryStats
+import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
@@ -44,6 +50,7 @@ import com.msy.sylph.core.designsystem.logo.SylphLogo
 /** The More tab, like Mihon's: a menu of settings and app pages. */
 @Composable
 fun MoreScreen(
+    modes: ReadingModes,
     onAppearance: () -> Unit,
     onCategories: () -> Unit,
     onSpeech: () -> Unit,
@@ -51,13 +58,24 @@ fun MoreScreen(
     onData: () -> Unit,
     onAbout: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Column(
             Modifier.fillMaxWidth().padding(vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             SylphLogo(Modifier.size(72.dp), showBadge = true)
         }
+        val downloadedOnly by modes.downloadedOnly.collectAsStateWithLifecycle()
+        val incognito by modes.incognito.collectAsStateWithLifecycle()
+        SwitchRow(
+            SylphIcons.CloudOff,
+            "Downloaded only",
+            "Show only downloaded books and chapters; nothing is fetched from the web to read",
+            downloadedOnly,
+            modes::setDownloadedOnly,
+        )
+        SwitchRow(SylphIcons.Incognito, "Incognito mode", "Reading and listening leave no history or progress", incognito, modes::setIncognito)
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
         MoreRow(SylphIcons.Palette, "Appearance", "Theme, dark mode, AMOLED", onAppearance)
         MoreRow(SylphIcons.Label, "Categories", "Add, rename, reorder and delete library categories", onCategories)
         MoreRow(SylphIcons.Listen, "Text-to-speech", "Engine, voice, rate, pitch, timer sound, pronunciation", onSpeech)
@@ -75,6 +93,18 @@ private fun MoreRow(icon: ImageVector, title: String, summary: String, onClick: 
         supportingContent = { Text(summary) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun SwitchRow(icon: ImageVector, title: String, summary: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        headlineContent = { Text(title) },
+        supportingContent = { Text(summary) },
+        trailingContent = { Switch(checked = checked, onCheckedChange = null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
     )
 }
 

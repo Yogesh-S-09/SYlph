@@ -55,6 +55,8 @@ internal class SpeechFeeder(
     private val settings: StateFlow<SpeechSettings>,
     private val createEngine: (enginePackage: String?) -> FileTtsEngine,
     private val scope: CoroutineScope,
+    /** The length the media controls show (see PlaybackService), for the items' metadata. */
+    private val displayDuration: () -> Long,
 ) {
     /** The engine in use and its package; recreated when the chosen engine changes. */
     private var engine: FileTtsEngine = createEngine(settings.value.enginePackage)
@@ -75,6 +77,15 @@ internal class SpeechFeeder(
     private var error: String? = null
     private var artwork: ByteArray? = null
     private var wordIndex = -1
+
+    /** Where each block of the chapter starts, counted in characters, and the chapter's length. */
+    private var blockStarts = IntArray(0)
+    private var chapterChars = 0
+
+    /** Speech measured so far at [measuredRate]: milliseconds of audio for so many characters. */
+    private var measuredMs = 0L
+    private var measuredChars = 0L
+    private var measuredRate = 0f
 
     /** The request's first sentence is not in the player yet (what is there is old, paused). */
     private var loading = false
@@ -235,6 +246,102 @@ internal class SpeechFeeder(
     /** The player's position means nothing now (old audio, or the chapter is over): keep it. */
     val holdsPosition: Boolean get() = loading || chapterDone
 
+    /** The last sentence of the chapter is playing (nothing follows it in this chapter). */
+    val atLastSentence: Boolean
+        get() = request != null && allQueued && !loading && player.currentMediaItemIndex >= player.mediaItemCount - 1
+
+    /** Paused, or will stay paused when the audio being made is ready. */
+    private val pausedNow: Boolean get() = if (loading) holdAtSwap || pausedForCall else !player.playWhenReady || pausedForCall
+
+    /**
+     * Where speech is in the chapter and how long the chapter is, in milliseconds, estimated
+     * from the text and the speed measured so far; null with nothing loaded.
+     */
+    fun chapterProgress(): Pair<Long, Long>? {
+        val r = request ?: return null
+        if (chapterChars <= 0) return null
+        val chunk = if (loading) null else chunks.getOrNull(player.currentMediaItemIndex)
+        val at = when {
+            chapterDone -> chapterChars.toDouble()
+            chunk != null -> {
+                val d = player.duration
+                val f = if (d > 0) (player.currentPosition.toDouble() / d).coerceIn(0.0, 1.0) else 0.0
+                blockStarts[chunk.blockIndex] + chunk.start + f * (chunk.end - chunk.start)
+            }
+            else -> (blockStarts.getOrElse(r.startBlock) { 0 } + r.startChar).toDouble()
+        }
+        val perChar = msPerChar()
+        return (at * perChar).toLong() to (chapterChars * perChar).toLong()
+    }
+
+    /** Milliseconds of speech per character of text, at the current rate. */
+    private fun msPerChar(): Double {
+        val rate = settings.value.rate.coerceAtLeast(0.1f)
+        return if (measuredChars >= MIN_MEASURED_CHARS && measuredRate == rate) {
+            measuredMs.toDouble() / measuredChars
+        } else {
+            DEFAULT_MS_PER_CHAR / rate
+        }
+    }
+
+    /** Counts a sentence's audio length towards [msPerChar] (anew when the rate changed). */
+    private fun measure(durationMs: Long, chars: Int, rate: Float) {
+        if (durationMs <= 0 || chars <= 0) return
+        if (rate != measuredRate) {
+            measuredRate = rate
+            measuredMs = 0
+            measuredChars = 0
+        }
+        measuredMs += durationMs
+        measuredChars += chars
+        // Recent speech counts most: halve the sums now and then.
+        if (measuredChars > MAX_MEASURED_CHARS) {
+            measuredMs /= 2
+            measuredChars /= 2
+        }
+    }
+
+    /** The progress bar was dragged to [positionMs] of [chapterProgress]: speak from that sentence. */
+    fun seekInChapter(positionMs: Long) {
+        val r = request ?: return
+        if (chapterChars <= 0) return
+        val target = (positionMs / msPerChar()).toInt().coerceIn(0, chapterChars - 1)
+        var block = 0
+        while (block + 1 < r.content.blocks.size && blockStarts[block + 1] <= target) block++
+        load(r.copy(startBlock = block, startChar = target - blockStarts[block]), paused = pausedNow)
+    }
+
+    /**
+     * Skips to the start of the next paragraph ([by] > 0), or back to the start of this one
+     * (the one before when this one has just begun). Uses the audio already made when it can.
+     * Returns false when there is no next paragraph in this chapter.
+     */
+    fun skipParagraph(by: Int): Boolean {
+        val r = request ?: return false
+        val blocks = r.content.blocks
+        val index = if (loading) 0 else player.currentMediaItemIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+        val chunk = chunks.getOrNull(index) ?: return false
+        fun speakable(b: Int) = blocks[b].text.any { it.isLetterOrDigit() }
+        val target = if (by > 0) {
+            (chunk.blockIndex + 1 until blocks.size).firstOrNull(::speakable) ?: return false
+        } else {
+            val first = chunks.indexOfFirst { it.blockIndex == chunk.blockIndex }
+            val justBegun = index == first && (loading || player.currentPosition < PARAGRAPH_RESTART_MS)
+            if (justBegun) (chunk.blockIndex - 1 downTo 0).firstOrNull(::speakable) ?: chunk.blockIndex else chunk.blockIndex
+        }
+        val first = chunks.indexOfFirst { it.blockIndex == target }
+        // chunks[0] may start mid-paragraph (speech started at a page): then it is not the start.
+        val isParagraphStart = first > 0 || r.startChar == 0 || r.startBlock != target
+        val cached = !loading && first in 0 until synthesized && first !in skippedItems &&
+            File(cacheDir, "$generation-$first.wav").exists()
+        if (isParagraphStart && cached) {
+            player.seekTo(first, 0)
+        } else {
+            load(r.copy(startBlock = target, startChar = 0), paused = pausedNow)
+        }
+        return true
+    }
+
     /** Stop from a controller (app, notification, headset): forget the chapter, even while it loads. */
     fun onStopCommand() {
         pausedForCall = false
@@ -358,9 +465,13 @@ internal class SpeechFeeder(
         }
     }
 
-    /** Media metadata for the notification; the artist line carries the sleep timer. */
+    /**
+     * Media metadata for the notification; the artist line carries the sleep timer. The length
+     * is the progress bar's: when it changes, the item is updated so the controls follow.
+     */
     private fun metadataFor(r: ListenRequest): MediaMetadata = MediaMetadata.Builder()
         .setTitle(r.installment.title)
+        .setDurationMs(displayDuration().takeIf { it > 0 })
         .setArtist(listOfNotNull(hub.notificationNote.value, r.entry.authors.joinToString().ifEmpty { null }).joinToString(" · ").ifEmpty { null })
         .setAlbumTitle(r.entry.title)
         // Bytes, not a file:// URI: System UI cannot read the app's private files.
@@ -368,15 +479,18 @@ internal class SpeechFeeder(
         .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK_CHAPTER)
         .build()
 
-    /** Updates the playing item's metadata (same audio, so playback is not interrupted). */
-    private fun refreshMetadata() {
+    /**
+     * Updates the playing item's metadata (same audio, so playback is not interrupted) when the
+     * notification line or the progress bar's length changed.
+     */
+    fun refreshMetadata() {
         val r = request ?: return
         if (loading) return
         val i = player.currentMediaItemIndex
         if (i !in 0 until player.mediaItemCount) return
         val item = player.getMediaItemAt(i)
         val md = metadataFor(r)
-        if (item.mediaMetadata.artist?.toString() == md.artist?.toString()) return
+        if (item.mediaMetadata.artist?.toString() == md.artist?.toString() && item.mediaMetadata.durationMs == md.durationMs) return
         player.replaceMediaItem(i, item.buildUpon().setMediaMetadata(md).build())
     }
 
@@ -394,18 +508,22 @@ internal class SpeechFeeder(
         holdAtSwap = false
     }
 
-    private fun load(r: ListenRequest) {
+    /** Speaks [r]; with [paused], the new audio waits for play (a skip or seek while paused). */
+    private fun load(r: ListenRequest, paused: Boolean = false) {
         // A pause pressed while the previous request was still loading keeps counting.
         val hold = loading && holdAtSwap
         reset()
         // The old audio stays, paused, until the new first sentence replaces it (see the class doc).
         if (player.mediaItemCount > 0) player.pause()
         loading = true
-        holdAtSwap = hold
+        holdAtSwap = hold || paused
         cacheDir.mkdirs()
 
         val gen = ++generation
         request = r
+        blockStarts = IntArray(r.content.blocks.size + 1)
+        r.content.blocks.forEachIndexed { i, b -> blockStarts[i + 1] = blockStarts[i] + b.text.length }
+        chapterChars = blockStarts.last()
         playingIndex.value = 0
         skippedItems.clear()
         failuresInARow = 0
@@ -491,6 +609,7 @@ internal class SpeechFeeder(
                         timings[i] = raw.map { WordTiming(spoken.original(it.start), spoken.original(it.end), it.startMs) }
                             .filter { it.end > it.start }
                         if (i == 0) Log.i(TAG, "first audio after ${SystemClock.elapsedRealtime() - t0} ms (${spoken.text.length} chars)")
+                        result.durationMs?.let { measure(it, chunk.end - chunk.start, s.rate) }
                         enqueue(i, result.file, r)
                     }
                 }
@@ -668,6 +787,14 @@ internal class SpeechFeeder(
     private companion object {
         const val TAG = "SylphSpeech"
         const val AHEAD = 3
+
+        /** Speech speed assumed until some is measured: about 15 characters a second at 1x. */
+        const val DEFAULT_MS_PER_CHAR = 65.0
+        const val MIN_MEASURED_CHARS = 200L
+        const val MAX_MEASURED_CHARS = 20_000L
+
+        /** "Previous paragraph" this soon after a paragraph began goes to the one before. */
+        const val PARAGRAPH_RESTART_MS = 2_000L
         const val TICK_MS = 40L
 
         /** Chunks kept behind the playing one, for "previous". */

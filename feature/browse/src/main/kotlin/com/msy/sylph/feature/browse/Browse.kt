@@ -77,7 +77,7 @@ class Browse(
                 set(url, null)
                 throw e
             } catch (e: OpdsAuthException) {
-                val hint = if (e.digest) "" else " Sign in with the catalogue's menu › Edit in Browse."
+                val hint = if (e.unsupported != null) "" else " Sign in with the catalogue's menu › Edit in Browse."
                 set(url, DownloadState.Failed(e.message + hint))
             } catch (e: Exception) {
                 set(url, DownloadState.Failed(e.message ?: "The download failed"))

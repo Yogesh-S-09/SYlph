@@ -3,6 +3,8 @@ package com.msy.sylph.feature.library
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -10,9 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,12 +45,21 @@ import androidx.compose.ui.unit.dp
 import com.msy.sylph.core.data.Bookmark
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
 
 /** Filter, sort and display options of the chapter list, like Tachiyomi's sheet. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ChapterOptionsSheet(prefs: LibraryPrefs, onChange: ((LibraryPrefs) -> LibraryPrefs) -> Unit, onDismiss: () -> Unit) {
+internal fun ChapterOptionsSheet(
+    prefs: LibraryPrefs,
+    onChange: ((LibraryPrefs) -> LibraryPrefs) -> Unit,
+    onDismiss: () -> Unit,
+    /** A web novel: its chapters can be filtered by whether they are downloaded. */
+    online: Boolean = false,
+    /** Downloaded only (More) is on: only downloaded chapters show. */
+    downloadedOnly: Boolean = false,
+) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         PrimaryTabRow(selectedTabIndex = tab) {
@@ -56,6 +70,14 @@ internal fun ChapterOptionsSheet(prefs: LibraryPrefs, onChange: ((LibraryPrefs) 
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp).padding(bottom = 24.dp)) {
             when (tab) {
                 0 -> {
+                    if (online) {
+                        TriRow(
+                            "Downloaded",
+                            if (downloadedOnly) TriState.INCLUDE else prefs.chapterFilterDownloaded,
+                            enabled = !downloadedOnly,
+                            note = if (downloadedOnly) "Downloaded only is on (More)" else null,
+                        ) { onChange { p -> p.copy(chapterFilterDownloaded = p.chapterFilterDownloaded.next()) } }
+                    }
                     TriRow("Unread", prefs.chapterFilterUnread) { onChange { p -> p.copy(chapterFilterUnread = p.chapterFilterUnread.next()) } }
                     TriRow("Bookmarked", prefs.chapterFilterBookmarked) {
                         onChange { p -> p.copy(chapterFilterBookmarked = p.chapterFilterBookmarked.next()) }
@@ -80,9 +102,13 @@ internal fun ChapterOptionsSheet(prefs: LibraryPrefs, onChange: ((LibraryPrefs) 
     }
 }
 
+/** A tri-state filter box: tap to show only matching items, again to hide them, again for all. */
 @Composable
-private fun TriRow(label: String, state: TriState, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun TriRow(label: String, state: TriState, enabled: Boolean = true, note: String? = null, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         TriStateCheckbox(
             state = when (state) {
                 TriState.OFF -> ToggleableState.Off
@@ -90,22 +116,28 @@ private fun TriRow(label: String, state: TriState, onClick: () -> Unit) {
                 TriState.EXCLUDE -> ToggleableState.Indeterminate
             },
             onClick = onClick,
+            enabled = enabled,
         )
         Column {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            if (state != TriState.OFF) {
-                Text(
-                    if (state == TriState.INCLUDE) "Only ${label.lowercase()}" else "Hide ${label.lowercase()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val detail = note ?: when (state) {
+                TriState.OFF -> null
+                TriState.INCLUDE -> "Only ${label.lowercase()}"
+                TriState.EXCLUDE -> "Hide ${label.lowercase()}"
+            }
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
             }
         }
     }
 }
 
 @Composable
-private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, onClick = onClick)
         Text(label, style = MaterialTheme.typography.bodyLarge)
@@ -161,17 +193,26 @@ internal fun BookmarksSheet(
     }
 }
 
-/** Edit the title, authors and description shown for a book. */
+/**
+ * Edit the title, authors and description shown for a book, and an EPUB's status (a web
+ * novel's comes from its source).
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun EditInfoDialog(book: LibraryBook, onSave: (title: String, authors: List<String>, description: String) -> Unit, onDismiss: () -> Unit) {
+internal fun EditInfoDialog(
+    book: LibraryBook,
+    onSave: (title: String, authors: List<String>, description: String, status: EntryStatus?) -> Unit,
+    onDismiss: () -> Unit,
+) {
     var title by remember { mutableStateOf(book.title) }
     var authors by remember { mutableStateOf(book.authors.joinToString(", ")) }
     var description by remember { mutableStateOf(book.description.orEmpty()) }
+    var status by remember { mutableStateOf(book.status) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit info") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     title, { title = it }, label = { Text("Title") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
@@ -185,11 +226,19 @@ internal fun EditInfoDialog(book: LibraryBook, onSave: (title: String, authors: 
                     description, { description = it }, label = { Text("Description") }, minLines = 3, maxLines = 8,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 )
+                if (book.isLocal) {
+                    Text("Status", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (s in EntryStatus.entries) {
+                            FilterChip(selected = status == s, onClick = { status = s }, label = { Text(statusLabel(s)) })
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(title, authors.split(','), description) },
+                onClick = { onSave(title, authors.split(','), description, if (book.isLocal) status else null) },
                 enabled = title.isNotBlank(),
             ) { Text("Save") }
         },

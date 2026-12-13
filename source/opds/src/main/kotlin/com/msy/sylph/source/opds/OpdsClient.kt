@@ -104,10 +104,12 @@ class OpdsClient(private val http: OkHttpClient) {
         }
         return response.use {
             if (it.code == 401) {
-                val challenges = it.headers("WWW-Authenticate").map { h -> h.trim().lowercase() }
+                val schemes = it.challenges().map { c -> c.scheme }
                 throw OpdsAuthException(
-                    digest = challenges.any { c -> c.startsWith("digest") } && challenges.none { c -> c.startsWith("basic") },
                     rejected = it.request.header("Authorization") != null,
+                    unsupported = schemes.firstOrNull()?.takeIf {
+                        schemes.none { s -> s.equals("Basic", ignoreCase = true) || s.equals("Digest", ignoreCase = true) }
+                    },
                 )
             }
             if (!it.isSuccessful) {

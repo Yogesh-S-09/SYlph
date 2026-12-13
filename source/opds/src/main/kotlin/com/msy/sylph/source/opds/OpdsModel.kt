@@ -85,12 +85,13 @@ data class OpdsLink(val url: String, val title: String?, val type: String?)
 open class OpdsException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
- * The server wants a user name and password (HTTP 401). [digest]: it only offers Digest
- * sign-in; [rejected]: a user name and password were sent and not accepted.
+ * The server wants a user name and password (HTTP 401). [rejected]: a user name and password
+ * were sent and not accepted; [unsupported]: the kind of sign-in it asks for, when Sylph knows
+ * none of them (it answers Basic and Digest).
  */
-class OpdsAuthException(val digest: Boolean, val rejected: Boolean = false) : OpdsException(
+class OpdsAuthException(val rejected: Boolean = false, val unsupported: String? = null) : OpdsException(
     when {
-        digest -> "This server asks for Digest sign-in, which Sylph doesn't support yet. Turn on Basic sign-in on the server (Calibre: --auth-mode=basic) or allow access without a password."
+        unsupported != null -> "This server asks for $unsupported sign-in, which Sylph doesn't support. Allow Basic or Digest sign-in on the server, or access without a password."
         rejected -> "The server didn't accept the user name and password."
         else -> "This catalogue needs a user name and password."
     },

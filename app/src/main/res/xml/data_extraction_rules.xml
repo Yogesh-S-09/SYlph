@@ -1,7 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12+ cloud backup: everything except catalogue passwords, which stay on the device. -->
+<!-- Android 12+. Cloud backup (25 MB at most, or nothing is saved): the library database and
+     settings, not the book files: Sylph's storage folder keeps copies of those, and they are
+     copied back when missing, nor chapters downloaded from web novel sources (fetched again).
+     Moving to a new phone directly takes the books and chapters too. Catalogue
+     passwords stay on the device either way. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="browse_secrets.xml" />
+        <exclude domain="file" path="books/" />
+        <exclude domain="file" path="web-chapters/" />
+        <exclude domain="file" path="restore-pending/" />
     </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="browse_secrets.xml" />
+        <exclude domain="file" path="restore-pending/" />
+    </device-transfer>
 </data-extraction-rules>

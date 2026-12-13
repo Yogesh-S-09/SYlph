@@ -1,11 +1,10 @@
 package com.msy.sylph.feature.library
 
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,8 +25,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -37,13 +35,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -51,6 +47,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -63,6 +61,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -73,6 +76,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.data.Category
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
@@ -85,7 +89,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
-    data class Ui(val importing: Boolean = false, val message: String? = null)
+    data class Ui(
+        val importing: Boolean = false,
+        val message: String? = null,
+        /** Online novels checked for new chapters so far, of how many. */
+        val updating: Pair<Int, Int>? = null,
+    )
 
     val books: StateFlow<List<LibraryBook>?> =
         repo.library.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -108,6 +117,34 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
                 }
             }
             _ui.value = Ui(importing = false, message = message.ifEmpty { null })
+        }
+    }
+
+    fun isOnline(key: String) = repo.isOnline(key)
+
+    /** Checks the online novels for new chapters (they show as unread). */
+    fun checkForNewChapters() {
+        if (_ui.value.updating != null) return
+        _ui.update { it.copy(updating = 0 to 0) }
+        viewModelScope.launch {
+            val result = repo.refreshAllOnline { done, total -> _ui.update { it.copy(updating = done to total) } }
+            val found = result.updated.sumOf { it.second }
+            val message = buildString {
+                append(
+                    when {
+                        result.checked == 0 -> "No web novels in the library"
+                        found == 0 -> "No new chapters"
+                        result.updated.size == 1 -> "${result.updated[0].first}: $found new chapter${if (found == 1) "" else "s"}"
+                        else -> "$found new chapters in ${result.updated.size} novels"
+                    },
+                )
+                if (result.failed.isNotEmpty()) {
+                    val (title, why) = result.failed.first()
+                    append(". Couldn't check ")
+                    append(if (result.failed.size == 1) "$title: $why" else "${result.failed.size} novels ($title: $why)")
+                }
+            }
+            _ui.update { it.copy(updating = null, message = message) }
         }
     }
 
@@ -141,19 +178,18 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
     fun messageShown() = _ui.update { it.copy(message = null) }
 }
 
-/** One library tab: a category, or the default one (id null) for uncategorised books. */
-private data class LibraryTab(val id: Long?, val name: String, val books: List<LibraryBook>)
-
 /**
- * The library, like Mihon's: one tab per category (books in no category are under
- * "Default"), covers with unread counts and a continue button, long-press to select
- * several books to move between categories, mark read or remove.
+ * The library, like Mihon's and TachiyomiSY's: tabs (categories, or sources, statuses or
+ * authors), books as a grid or list with unread counts and a continue button, filters, sort
+ * orders and search. Long-press to select books to move between categories, mark read or
+ * remove.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     repo: LibraryRepository,
     preferences: LibraryPreferences,
+    modes: ReadingModes,
     onOpenBook: (String) -> Unit,
     onContinue: (String) -> Unit,
 ) {
@@ -162,16 +198,23 @@ fun LibraryScreen(
     val categories by vm.categories.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val prefs by preferences.values.collectAsStateWithLifecycle()
+    val downloadedOnly by modes.downloadedOnly.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     var selection by rememberSaveable { mutableStateOf(setOf<String>()) }
-    var showDisplay by remember { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
     var showCategories by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val selecting = selection.isNotEmpty()
     BackHandler(enabled = selecting) { selection = emptySet() }
+    BackHandler(enabled = !selecting && searching) {
+        searching = false
+        query = ""
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.import(uris)
@@ -186,7 +229,11 @@ fun LibraryScreen(
     }
 
     val list = books
-    val tabs = remember(list, categories) { buildTabs(list.orEmpty(), categories) }
+    val filtering = prefs.filtering(downloadedOnly)
+    val shown = remember(list, prefs, downloadedOnly, query) {
+        list.orEmpty().filteredBy(prefs, downloadedOnly).matching(query).sortedFor(prefs.sort, prefs.sortAscending, prefs.randomSeed)
+    }
+    val tabs = remember(shown, list, categories, prefs.group) { buildTabs(shown, categories, prefs.group, all = list.orEmpty()) }
     // Drop selected books that disappeared (removed).
     LaunchedEffect(list) {
         val keys = list.orEmpty().map { it.key }.toSet()
@@ -194,10 +241,13 @@ fun LibraryScreen(
     }
     val pager = rememberPagerState { tabs.size.coerceAtLeast(1) }
     val currentTab = tabs.getOrNull(pager.currentPage.coerceAtMost(tabs.lastIndex.coerceAtLeast(0)))
+    val showTabs = prefs.showCategoryTabs && tabs.size > 1
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val columns = if (landscape) prefs.columnsLandscape else prefs.columnsPortrait
 
     Column(Modifier.fillMaxSize()) {
-        if (selecting) {
-            TopAppBar(
+        when {
+            selecting -> TopAppBar(
                 title = { Text("${selection.size} selected") },
                 navigationIcon = {
                     IconButton(onClick = { selection = emptySet() }) { Icon(SylphIcons.Close, contentDescription = "Cancel selection") }
@@ -214,25 +264,67 @@ fun LibraryScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 windowInsets = WindowInsets(0),
             )
-        } else {
-            TopAppBar(
-                title = { Text("Library") },
+            searching -> TopAppBar(
+                title = { LibrarySearchField(query, onChange = { query = it }) },
+                navigationIcon = {
+                    IconButton(onClick = {
+                        searching = false
+                        query = ""
+                    }) { Icon(SylphIcons.ArrowBack, contentDescription = "Close search") }
+                },
+                actions = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(SylphIcons.Close, contentDescription = "Clear") }
+                },
+                windowInsets = WindowInsets(0),
+            )
+            else -> TopAppBar(
+                title = {
+                    Column {
+                        Text("Library")
+                        // Tabs hidden: which one this is.
+                        if (!prefs.showCategoryTabs && tabs.size > 1 && currentTab != null) {
+                            Text(
+                                if (prefs.showTabCounts) "${currentTab.name} (${currentTab.books.size})" else currentTab.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                },
                 // The home Scaffold already pads for the status bar and cutout.
                 windowInsets = WindowInsets(0),
                 actions = {
+                    IconButton(onClick = { searching = true }) { Icon(SylphIcons.Search, contentDescription = "Search the library") }
+                    if (books.orEmpty().any { !it.isLocal }) {
+                        if (ui.updating != null) {
+                            CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+                        } else {
+                            IconButton(onClick = vm::checkForNewChapters) {
+                                Icon(SylphIcons.Refresh, contentDescription = "Check web novels for new chapters")
+                            }
+                        }
+                    }
                     IconButton(onClick = { showCategories = true }) { Icon(SylphIcons.Label, contentDescription = "Edit categories") }
-                    IconButton(onClick = { showDisplay = true }) { Icon(SylphIcons.Filter, contentDescription = "Display options") }
+                    IconButton(onClick = { showSettings = true }) {
+                        Icon(
+                            SylphIcons.Filter,
+                            contentDescription = "Filter, sort and display",
+                            tint = if (filtering) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
+                    }
                 },
             )
         }
 
-        if (tabs.size > 1) {
+        if (showTabs) {
             PrimaryScrollableTabRow(selectedTabIndex = pager.currentPage.coerceAtMost(tabs.lastIndex), edgePadding = 12.dp) {
                 tabs.forEachIndexed { i, tab ->
                     Tab(
                         selected = pager.currentPage == i,
                         onClick = { scope.launch { pager.animateScrollToPage(i) } },
-                        text = { Text("${tab.name} (${tab.books.size})", maxLines = 1) },
+                        text = { Text(if (prefs.showTabCounts) "${tab.name} (${tab.books.size})" else tab.name, maxLines = 1) },
                     )
                 }
             }
@@ -242,18 +334,34 @@ fun LibraryScreen(
             when {
                 list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 list.isEmpty() -> EmptyLibrary(importing = ui.importing, onImport = import)
-                else -> HorizontalPager(pager, modifier = Modifier.fillMaxSize(), key = { tabs.getOrNull(it)?.id ?: -1L }) { page ->
+                else -> HorizontalPager(pager, modifier = Modifier.fillMaxSize(), key = { tabs.getOrNull(it)?.id ?: "none" }) { page ->
                     val tab = tabs.getOrNull(page) ?: return@HorizontalPager
-                    val continueBook = if (prefs.showContinueCard && !selecting) {
+                    val continueBook = if (prefs.showContinueCard && !selecting && query.isBlank()) {
                         tab.books.filter { it.lastReadAt != null }.maxByOrNull { it.lastReadAt!! }
                     } else {
                         null
                     }
+                    val mode = prefs.displayMode
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(112.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        columns = when {
+                            mode == DisplayMode.LIST -> GridCells.Fixed(1)
+                            columns > 0 -> GridCells.Fixed(columns)
+                            mode == DisplayMode.COMFORTABLE_GRID -> GridCells.Adaptive(112.dp)
+                            else -> GridCells.Adaptive(104.dp)
+                        },
+                        contentPadding = if (mode == DisplayMode.LIST) {
+                            PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 96.dp)
+                        } else {
+                            PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 96.dp)
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(if (mode == DisplayMode.COMFORTABLE_GRID) 12.dp else 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(
+                            when (mode) {
+                                DisplayMode.LIST -> 2.dp
+                                DisplayMode.COMFORTABLE_GRID -> 16.dp
+                                else -> 8.dp
+                            },
+                        ),
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         if (continueBook != null) {
@@ -264,26 +372,31 @@ fun LibraryScreen(
                         if (tab.books.isEmpty()) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 Text(
-                                    "No books in this category. Long-press books in another tab to move them here.",
+                                    when {
+                                        query.isNotBlank() -> "Nothing here matches \"${query.trim()}\""
+                                        downloadedOnly && !filtering(prefs) -> "Nothing downloaded here. Downloaded only is on (More)."
+                                        filtering -> "No books here match the filters"
+                                        prefs.group == LibraryGroup.CATEGORY -> "No books in this category. Long-press books in another tab to move them here."
+                                        else -> "No books here"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 32.dp),
+                                    modifier = Modifier.padding(vertical = 32.dp, horizontal = 4.dp),
                                 )
                             }
                         }
                         items(tab.books, key = { it.key }) { book ->
                             val selected = book.key in selection
-                            BookTile(
-                                book = book,
-                                prefs = prefs,
-                                selected = selected,
-                                onClick = {
-                                    if (selecting) selection = if (selected) selection - book.key else selection + book.key
-                                    else onOpenBook(book.key)
-                                },
-                                onLongClick = { selection = if (selected) selection - book.key else selection + book.key },
-                                onContinue = { onContinue(book.key) },
-                            )
+                            val onClick = {
+                                if (selecting) selection = if (selected) selection - book.key else selection + book.key
+                                else onOpenBook(book.key)
+                            }
+                            val onLongClick = { selection = if (selected) selection - book.key else selection + book.key }
+                            if (mode == DisplayMode.LIST) {
+                                LibraryListItem(book, prefs, selected, onClick, onLongClick, onContinue = { onContinue(book.key) })
+                            } else {
+                                LibraryGridItem(book, mode, prefs, selected, onClick, onLongClick, onContinue = { onContinue(book.key) })
+                            }
                         }
                     }
                 }
@@ -321,15 +434,8 @@ fun LibraryScreen(
         }
     }
 
-    if (showDisplay) {
-        ModalBottomSheet(onDismissRequest = { showDisplay = false }) {
-            Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 32.dp)) {
-                Text("Display", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 8.dp))
-                CheckRow("Unread chapter count", prefs.showUnreadBadge) { v -> preferences.update { it.copy(showUnreadBadge = v) } }
-                CheckRow("Continue button on covers", prefs.showContinueButton) { v -> preferences.update { it.copy(showContinueButton = v) } }
-                CheckRow("\"Continue reading\" card", prefs.showContinueCard) { v -> preferences.update { it.copy(showContinueCard = v) } }
-            }
-        }
+    if (showSettings) {
+        LibrarySettingsSheet(prefs, onChange = preferences::update, downloadedOnly = downloadedOnly, onDismiss = { showSettings = false })
     }
 
     if (showCategories) {
@@ -379,14 +485,27 @@ fun LibraryScreen(
     }
 }
 
-private fun buildTabs(books: List<LibraryBook>, categories: List<Category>): List<LibraryTab> {
-    if (categories.isEmpty()) return listOf(LibraryTab(null, "Default", books))
-    val ids = categories.map { it.id }.toSet()
-    val uncategorized = books.filter { b -> b.categoryIds.none { it in ids } }
-    return buildList {
-        if (uncategorized.isNotEmpty()) add(LibraryTab(null, "Default", uncategorized))
-        categories.forEach { c -> add(LibraryTab(c.id, c.name, books.filter { c.id in it.categoryIds })) }
-    }
+/** Whether the user's own filters (not Downloaded only) are set. */
+private fun filtering(prefs: LibraryPrefs) = prefs.filtering(downloadedOnly = false)
+
+@Composable
+private fun LibrarySearchField(value: String, onChange: (String) -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TextField(
+        value = value,
+        onValueChange = onChange,
+        placeholder = { Text("Title, author or source", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+        ),
+        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+    )
 }
 
 @Composable
@@ -485,92 +604,6 @@ private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit) {
             }
             Icon(SylphIcons.Read, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun BookTile(
-    book: LibraryBook,
-    prefs: LibraryPrefs,
-    selected: Boolean,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    onContinue: () -> Unit,
-) {
-    val shape = RoundedCornerShape(8.dp)
-    Column(Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")) {
-        Box {
-            BookCover(
-                book.coverPath,
-                book.title,
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, shape) else Modifier),
-            )
-            if (selected) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                    shape = shape,
-                    modifier = Modifier.matchParentSize(),
-                ) {}
-                Box(
-                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape, modifier = Modifier.matchParentSize()) {}
-                    Icon(SylphIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
-                }
-            }
-            if (prefs.showUnreadBadge && book.unreadCount > 0) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primary,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.align(Alignment.TopStart).padding(6.dp),
-                ) {
-                    Text(
-                        "${book.unreadCount}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            if (book.started) {
-                LinearProgressIndicator(
-                    progress = { book.bookFraction },
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(6.dp).height(4.dp),
-                )
-            }
-            if (prefs.showContinueButton && !selected) {
-                FilledIconButton(
-                    onClick = onContinue,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(start = 6.dp, end = 6.dp, bottom = 14.dp).size(32.dp),
-                ) {
-                    Icon(SylphIcons.Play, contentDescription = "Continue ${book.title}", modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-        Text(
-            book.title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp),
-        )
-        Text(
-            if (book.started) "Ch ${book.progressChapter!! + 1} of ${book.chapterCount}" else "${book.chapterCount} chapters · new",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

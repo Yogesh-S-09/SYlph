@@ -2,25 +2,28 @@ package com.msy.sylph
 
 import android.app.Activity
 import android.app.Application
-import android.os.Bundle
 import android.os.Build
-import com.msy.sylph.core.data.LibraryRepository
-import com.msy.sylph.data.BackupManager
-import com.msy.sylph.data.StorageFolder
-import com.msy.sylph.data.StorageSettings
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
+import android.os.Bundle
+import android.webkit.WebSettings
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
+import com.msy.sylph.core.data.ReadingModes
+import com.msy.sylph.core.data.WebLibrary
 import com.msy.sylph.core.database.SylphDatabase
+import com.msy.sylph.data.BackupManager
+import com.msy.sylph.data.StorageFolder
+import com.msy.sylph.data.StorageSettings
 import com.msy.sylph.feature.browse.Browse
 import com.msy.sylph.feature.browse.CatalogueStore
-import okhttp3.OkHttpClient
-import java.util.concurrent.TimeUnit
+import com.msy.sylph.feature.browse.PluginNovels
+import com.msy.sylph.feature.browse.SourcePreferences
+import com.msy.sylph.feature.browse.WebNovels
+import com.msy.sylph.feature.browse.WebViewCookieJar
 import com.msy.sylph.feature.library.LibraryPreferences
 import com.msy.sylph.feature.reader.ReaderSettingsStore
 import com.msy.sylph.playback.ListenHub
@@ -28,12 +31,18 @@ import com.msy.sylph.playback.PlaybackHost
 import com.msy.sylph.playback.SpeechSettingsStore
 import com.msy.sylph.reader.epub.EpubLibrary
 import com.msy.sylph.settings.AppearanceStore
+import com.msy.sylph.source.lnreader.LnReaderExtensions
 import com.msy.sylph.tts.android.AndroidTtsEngine
 import com.msy.sylph.tts.api.FileTtsEngine
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 /** The app's object graph, wired by hand (small enough that a DI framework isn't needed yet). */
 class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Factory {
@@ -50,7 +59,14 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
         BackupManager(this, database, storage, storageSettings, version)
     }
-    val library: LibraryRepository by lazy { LibraryRepository(database, EpubLibrary(this), java.io.File(filesDir, "covers")) }
+    /** Incognito mode and Downloaded only (More). */
+    val modes: ReadingModes by lazy { ReadingModes(this) }
+    val library: LibraryRepository by lazy {
+        LibraryRepository(
+            database, EpubLibrary(this), java.io.File(filesDir, "covers"), webLibrary,
+            incognito = { modes.incognito.value },
+        )
+    }
     val listening: ListeningSession by lazy { ListeningSession(this, library, listenHub, speechSettings, appScope) }
 
     private val versionName: String by lazy {
@@ -64,13 +80,55 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
     val http: OkHttpClient by lazy {
         val agent = "Sylph/$versionName (Android ${Build.VERSION.RELEASE})"
         OkHttpClient.Builder()
-            .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", agent).build()) }
+            // Sylph's own, unless the request has one (web novel covers ask as a browser).
+            .addInterceptor { chain ->
+                val request = chain.request()
+                chain.proceed(if (request.header("User-Agent") != null) request else request.newBuilder().header("User-Agent", agent).build())
+            }
             .addInterceptor(catalogues.signIn)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
     }
     val browse: Browse by lazy { Browse(this, catalogues, library, http, appScope) }
+
+    /**
+     * A browser's user agent for web novel sources and Sylph's web pages alike: sites tie the
+     * cookie of a passed bot check to it. Android's WebView's own, if it can be had.
+     */
+    val webUserAgent: String by lazy {
+        runCatching { WebSettings.getDefaultUserAgent(this) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Mobile Safari/537.36"
+    }
+
+    private val debuggable: Boolean
+        get() = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
+    /** Requests of web novel sources: cookies shared with Sylph's web pages, no Sylph user agent. */
+    private val sourcesHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .cookieJar(WebViewCookieJar())
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** Web novel sources: LNReader plugins from repositories the user adds (Sylph ships none). */
+    val extensions: LnReaderExtensions by lazy {
+        LnReaderExtensions(java.io.File(filesDir, "lnreader"), sourcesHttp, userAgent = { webUserAgent }) { id, level, message ->
+            if (level == "error" || level == "warn") android.util.Log.w("SylphSource", "$id: $message")
+            else if (debuggable) android.util.Log.d("SylphSource", "$id: $message")
+        }
+    }
+    private val pluginNovels: PluginNovels by lazy { PluginNovels({ extensions }, sourcesHttp, userAgent = { webUserAgent }) }
+    private val webLibrary: WebLibrary by lazy {
+        WebLibrary(
+            java.io.File(filesDir, "web"), java.io.File(filesDir, "web-chapters"), pluginNovels, appScope,
+            downloadedOnly = { modes.downloadedOnly.value },
+        )
+    }
+    val sourcePrefs: SourcePreferences by lazy { SourcePreferences(this) }
+    val webNovels: WebNovels by lazy { WebNovels(extensions, pluginNovels, library, appScope, userAgent = { webUserAgent }) }
 
     /** Covers from catalogues load through [http], so they get the same sign-in. */
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
@@ -100,7 +158,7 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var started = 0
             override fun onActivityStarted(activity: Activity) {
-                started++
+                if (started++ == 0) checkBackupSoon()
                 listenHub.appVisible.value = true
             }
             override fun onActivityStopped(activity: Activity) {
@@ -114,14 +172,46 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
         // Books imported before the library database existed.
-        appScope.launch { library.syncImportedFiles() }
+        appScope.launch {
+            library.syncImportedFiles()
+            runCatching { library.backfillOnlineInfo() }
+        }
         // A copy of every imported book goes to the storage folder, if one is chosen.
         library.onImported = { key, title -> storage.copyBook(java.io.File(key), title) }
-        appScope.launch {
+        checkBackupSoon()
+    }
+
+    private var backupCheck: Job? = null
+
+    /**
+     * Copies new books to the storage folder and makes the daily (or weekly) backup if it is
+     * due: shortly after the start, and whenever the app comes back to the front, since the
+     * process may live for days while speech plays.
+     */
+    private fun checkBackupSoon() {
+        if (backupCheck?.isActive == true) return
+        backupCheck = appScope.launch {
             delay(15_000)
-            copyBooksToFolder()
-            backups.autoBackupIfDue()
+            runCatching {
+                restoreMissingBooks()
+                copyBooksToFolder()
+                backups.autoBackupIfDue()
+            }.onFailure { android.util.Log.w("Sylph", "Backup check failed", it) }
         }
+    }
+
+    /**
+     * Books in the library whose file is gone (Android's own backup brings back the library but
+     * not the book files) are copied back from the storage folder, which has a copy of every
+     * book. Returns how many came back.
+     */
+    suspend fun restoreMissingBooks(): Int {
+        if (!storage.isSet) return 0
+        val missing = library.library.first().filterNot { library.isOnline(it.key) }.map { java.io.File(it.key) }.filter { !it.exists() }
+        if (missing.isEmpty()) return 0
+        val restored = storage.restoreBooks(missing)
+        restored.forEach { library.refreshFile(it.absolutePath) }
+        return restored.size
     }
 
     /** Copies books that are not in the storage folder yet; returns how many were copied. */
@@ -129,6 +219,7 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         if (!storage.isSet) return 0
         var copied = 0
         for (book in library.library.first()) {
+            if (library.isOnline(book.key)) continue // no file: its chapters come from the source
             val file = java.io.File(book.key)
             if (storageSettings.mirroredName(file.nameWithoutExtension) == null && storage.copyBook(file, book.title)) copied++
         }

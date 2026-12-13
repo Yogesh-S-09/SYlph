@@ -1,5 +1,6 @@
 package com.msy.sylph
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,12 +22,18 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.msy.sylph.core.designsystem.theme.SylphTheme
 import com.msy.sylph.ui.SylphApp
 import com.msy.sylph.ui.splash.SylphSplash
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
+    /** A book opened from another app (see [OpenBookActivity]), until the app has shown it. */
+    private val openRequest = MutableStateFlow<OpenBook?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Not again when the activity is recreated: the request was handled then.
+        if (savedInstanceState == null) openRequest.value = OpenBookActivity.requested(intent)
 
         val store = (application as SylphApplication).appearanceStore
 
@@ -45,13 +52,16 @@ class MainActivity : ComponentActivity() {
             }
 
             SylphTheme(appTheme = appearance.theme, themeMode = appearance.mode, amoled = appearance.amoled) {
-                // Branded splash only on a cold start, not on rotation / process restore.
-                var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null) }
+                // Branded splash only on a cold start, not on rotation / process restore, nor
+                // when a book is being opened from another app.
+                var showSplash by rememberSaveable { mutableStateOf(savedInstanceState == null && openRequest.value == null) }
                 Box {
                     SylphApp(
                         appearance = appearance,
                         store = store,
                         onReplaySplash = { showSplash = true },
+                        openRequest = openRequest,
+                        onOpenHandled = { openRequest.value = null },
                     )
                     AnimatedVisibility(visible = showSplash, exit = fadeOut(tween(300))) {
                         SylphSplash(onFinished = { showSplash = false })
@@ -59,5 +69,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        OpenBookActivity.requested(intent)?.let { openRequest.value = it }
     }
 }

@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 11 and older: everything except catalogue passwords, which stay on the device. -->
+<!-- Android 11 and older: Android's backup (25 MB at most, or nothing is saved) gets the library
+     database and settings, not the book files: Sylph's storage folder keeps copies of those, and
+     they are copied back when missing. Chapters downloaded from web novel sources are left out
+     too (they are fetched again). Catalogue passwords stay on the device. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="browse_secrets.xml" />
+    <exclude domain="file" path="books/" />
+    <exclude domain="file" path="web-chapters/" />
+    <exclude domain="file" path="restore-pending/" />
 </full-backup-content>

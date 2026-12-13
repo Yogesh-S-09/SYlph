@@ -38,6 +38,44 @@ enum class TimerEvent(val label: String, val summary: String) {
     }
 }
 
+/** What the previous / next buttons of the media controls skip (notification, lock screen, headset). */
+enum class SkipStep(val label: String, val summary: String) {
+    SENTENCE("Sentence", "Back or on by one sentence"),
+    PARAGRAPH("Paragraph", "To the start of this paragraph, or the next one"),
+    CHAPTER("Chapter", "To the start of this chapter, or the next one"),
+}
+
+/** An extra button of the media controls, beside previous and next. */
+enum class MediaButton(val label: String) {
+    NONE("None"),
+    TIMER_MINUS("Sleep timer −5 min"),
+    TIMER_PLUS("Sleep timer +5 min"),
+    TIMER("Sleep timer on / off"),
+    SPEED("Speed"),
+    PARAGRAPH_BACK("Previous paragraph"),
+    PARAGRAPH_NEXT("Next paragraph"),
+    CHAPTER_BACK("Previous chapter"),
+    CHAPTER_NEXT("Next chapter"),
+    BOOKMARK("Add a bookmark"),
+    STOP("Stop"),
+    ;
+
+    companion object {
+        /** The speeds the speed button steps through (the media controls have icons for these). */
+        val Speeds = listOf(0.8f, 1f, 1.2f, 1.5f, 1.8f, 2f)
+
+        /** The speed after [rate] (round to the first again after the fastest). */
+        fun nextSpeed(rate: Float): Float = Speeds.firstOrNull { it > rate + 0.01f } ?: Speeds.first()
+    }
+}
+
+/** What the progress bar of the media controls shows. Speech has no length of its own. */
+enum class MediaProgress(val label: String, val summary: String) {
+    TIMER("Sleep timer", "Counts down to sleep while a timer is set; shows the chapter otherwise"),
+    CHAPTER("Chapter", "Time into the chapter and its length, estimated from the text"),
+    HIDDEN("None", "No progress bar"),
+}
+
 /** How text is spoken. Read for every chunk, so changes apply within a few sentences. */
 data class SpeechSettings(
     /** TTS engine package; null = the system default. */
@@ -73,6 +111,15 @@ data class SpeechSettings(
     val bedtimeStart: Int = 22 * 60,
     val bedtimeEnd: Int = 6 * 60,
     val bedtimeSeconds: Int = 30 * 60,
+    /** What the media controls' previous / next buttons skip. */
+    val skipStep: SkipStep = SkipStep.SENTENCE,
+    /** Extra buttons of the media controls, left and right of previous / next. */
+    val leftButton: MediaButton = MediaButton.TIMER_MINUS,
+    val rightButton: MediaButton = MediaButton.TIMER_PLUS,
+    /** What the media controls' progress bar shows. */
+    val mediaProgress: MediaProgress = MediaProgress.TIMER,
+    /** The sleep timer chosen last (not [SleepTimer.OFF]): what the timer button turns on. */
+    val lastTimerSeconds: Int = 30 * 60,
 ) {
     companion object {
         val Rates = 0.5f..3f
@@ -138,7 +185,11 @@ class SpeechSettingsStore(context: Context) {
 
     fun update(transform: (SpeechSettings) -> SpeechSettings) {
         val next = transform(_settings.value).let {
-            it.copy(rate = it.rate.coerceIn(SpeechSettings.Rates), pitch = it.pitch.coerceIn(SpeechSettings.Pitches))
+            it.copy(
+                rate = it.rate.coerceIn(SpeechSettings.Rates),
+                pitch = it.pitch.coerceIn(SpeechSettings.Pitches),
+                lastTimerSeconds = if (it.sleepTimerSeconds != SleepTimer.OFF) it.sleepTimerSeconds else it.lastTimerSeconds,
+            )
         }
         _settings.value = next
         prefs.edit()
@@ -160,6 +211,11 @@ class SpeechSettingsStore(context: Context) {
             .putInt("bedtimeStart", next.bedtimeStart)
             .putInt("bedtimeEnd", next.bedtimeEnd)
             .putInt("bedtimeSeconds", next.bedtimeSeconds)
+            .putString("skipStep", next.skipStep.name)
+            .putString("leftButton", next.leftButton.name)
+            .putString("rightButton", next.rightButton.name)
+            .putString("mediaProgress", next.mediaProgress.name)
+            .putInt("lastTimerSeconds", next.lastTimerSeconds)
             .apply()
     }
 
@@ -187,8 +243,16 @@ class SpeechSettingsStore(context: Context) {
             bedtimeStart = prefs.getInt("bedtimeStart", d.bedtimeStart),
             bedtimeEnd = prefs.getInt("bedtimeEnd", d.bedtimeEnd),
             bedtimeSeconds = prefs.getInt("bedtimeSeconds", d.bedtimeSeconds),
+            skipStep = enumPref("skipStep", d.skipStep),
+            leftButton = enumPref("leftButton", d.leftButton),
+            rightButton = enumPref("rightButton", d.rightButton),
+            mediaProgress = enumPref("mediaProgress", d.mediaProgress),
+            lastTimerSeconds = prefs.getInt("lastTimerSeconds", d.lastTimerSeconds),
         )
     }
+
+    private inline fun <reified E : Enum<E>> enumPref(key: String, default: E): E =
+        prefs.getString(key, null)?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default
 
     private fun encode(list: List<PronunciationEntry>): String = JSONArray().apply {
         list.forEach {

@@ -3,6 +3,7 @@ package com.msy.sylph.reader.epub
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import com.msy.sylph.core.model.Book
 import com.msy.sylph.core.model.Entry
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.InstallmentContent
@@ -19,7 +20,6 @@ import org.readium.r2.shared.util.http.DefaultHttpClient
 import org.readium.r2.shared.util.toUrl
 import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.DefaultPublicationParser
-import java.io.Closeable
 import java.io.File
 import java.security.MessageDigest
 
@@ -39,9 +39,19 @@ class EpubLibrary(context: Context) {
         DefaultPublicationParser(appContext, httpClient, assetRetriever, pdfFactory = null),
     )
 
-    /** Copies [uri] (e.g. from the system file picker) into the library and opens it. */
+    /**
+     * Copies [uri] (e.g. from the system file picker) into the library and opens it. A file
+     * that can't be opened as an EPUB is removed again (unless the same file was already there).
+     */
     suspend fun import(uri: Uri): Result<EpubBook> = runCatching {
-        open(copyIntoLibrary(uri)).getOrThrow()
+        val (file, isNew) = copyIntoLibrary(uri)
+        open(file).getOrElse { e ->
+            if (isNew) withContext(Dispatchers.IO) {
+                file.delete()
+                File(file.parentFile, file.nameWithoutExtension + ".png").delete()
+            }
+            throw e
+        }
     }
 
     /** Imported books, most recently imported first. */
@@ -57,7 +67,8 @@ class EpubLibrary(context: Context) {
         toBook(file, publication)
     }
 
-    private suspend fun copyIntoLibrary(uri: Uri): File = withContext(Dispatchers.IO) {
+    /** The library file for [uri]'s content, and whether it is new (not imported before). */
+    private suspend fun copyIntoLibrary(uri: Uri): Pair<File, Boolean> = withContext(Dispatchers.IO) {
         val tmp = File.createTempFile("import", ".epub", appContext.cacheDir)
         val digest = MessageDigest.getInstance("SHA-1")
         val input = appContext.contentResolver.openInputStream(uri)
@@ -75,14 +86,15 @@ class EpubLibrary(context: Context) {
         }
         val name = digest.digest().joinToString("") { "%02x".format(it) }
         val target = File(booksDir, "$name.epub")
-        if (target.exists()) {
+        val existed = target.exists()
+        if (existed) {
             tmp.delete()
         } else if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
         target.setLastModified(System.currentTimeMillis())
-        target
+        target to !existed
     }
 
     private suspend fun toBook(file: File, publication: Publication): EpubBook {
@@ -137,13 +149,13 @@ class EpubLibrary(context: Context) {
 
 /** An opened EPUB. Close it when done to release the underlying file. */
 class EpubBook internal constructor(
-    val entry: Entry,
-    val installments: List<Installment>,
+    override val entry: Entry,
+    override val installments: List<Installment>,
     private val publication: Publication,
     private val links: Map<String, Link>,
-) : Closeable {
+) : Book {
 
-    suspend fun content(installment: Installment): Result<InstallmentContent.Text> = runCatching {
+    override suspend fun content(installment: Installment): Result<InstallmentContent.Text> = runCatching {
         val link = links[installment.key] ?: throw EpubException("Unknown chapter ${installment.key}")
         val resource = publication.get(link) ?: throw EpubException("Missing resource ${installment.key}")
         val bytes = try {

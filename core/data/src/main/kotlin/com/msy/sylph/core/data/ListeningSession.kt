@@ -8,11 +8,14 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.widget.Toast
 import com.msy.sylph.core.model.playback.PlaybackStatus
+import com.msy.sylph.playback.AppCommand
 import com.msy.sylph.playback.ListenController
 import com.msy.sylph.playback.ListenHub
 import com.msy.sylph.playback.ListenRequest
 import com.msy.sylph.playback.ListenState
+import com.msy.sylph.playback.SleepClock
 import com.msy.sylph.playback.SleepTimer
 import com.msy.sylph.playback.SpeechSettingsStore
 import com.msy.sylph.playback.TimerEvent
@@ -87,6 +90,15 @@ class ListeningSession(
 
     /** A one-off countdown started with the notification's +5 while no timer is chosen. */
     private var extraSeconds = 0
+
+    /** The night timer was turned off with the media controls' timer button, until listening stops. */
+    private var nightOff = false
+
+    /** What the countdown counts down from: the timer's length, or more after a +5. */
+    private var fullMs = 0L
+
+    /** When the chapter being played was started (elapsedRealtime), for "previous chapter". */
+    private var chapterStartedAt = 0L
     private var volumeLowered = false
     private var shake: ShakeDetector? = null
 
@@ -110,6 +122,12 @@ class ListeningSession(
         }
         scope.launch { hub.continueRequests.collect { continueListening() } }
         scope.launch { hub.timerAdjustments.collect { adjustTimer(it) } }
+        scope.launch { hub.commands.collect(::onCommand) }
+        // The book being listened to is deleted: stop before its rows are gone.
+        scope.launch {
+            repo.deletions.collect { key -> if (state.value.entry?.key == key || requested?.first == key) stop() }
+        }
+        scope.launch { _sleepTimer.map(::clockFor).distinctUntilChanged().collect { hub.sleepClock.value = it } }
         scope.launch { speech.settings.map { it.sleepTimerSeconds }.distinctUntilChanged().drop(1).collect { applyTimer(it) } }
         scope.launch {
             speech.settings.map { TimerEvent.SHAKE in it.timerResetOn }.distinctUntilChanged().drop(1).collect { watchShake(timerJob != null) }
@@ -140,10 +158,12 @@ class ListeningSession(
                         val key = listOf(entry.key, st.installmentIndex, pos.blockIndex, st.chunkStart)
                         if (key != lastSaved) {
                             lastSaved = key
-                            repo.saveProgress(
-                                entry.key, st.installmentIndex, pos.blockIndex, st.chunkStart.coerceAtLeast(0),
-                                pos.blockIndex.toFloat() / blockCount,
-                            )
+                            safely("save progress") {
+                                repo.saveProgress(
+                                    entry.key, st.installmentIndex, pos.blockIndex, st.chunkStart.coerceAtLeast(0),
+                                    pos.blockIndex.toFloat() / blockCount,
+                                )
+                            }
                         }
                     }
                     PlaybackStatus.COMPLETED -> {
@@ -152,7 +172,7 @@ class ListeningSession(
                         // next one is loading) so a chapter is never started twice.
                         if (requested == done) {
                             requested = null
-                            chapterFinished(entry.key, st.installmentIndex, pos.blockIndex)
+                            safely("finish the chapter") { chapterFinished(entry.key, st.installmentIndex, pos.blockIndex) }
                         }
                     }
                     else -> Unit
@@ -178,9 +198,10 @@ class ListeningSession(
             val chapter = repo.chapter(bookKey, chapterIndex).getOrThrow()
             blockCount = chapter.content.blocks.size.coerceAtLeast(1)
             requested = bookKey to chapterIndex
+            chapterStartedAt = SystemClock.elapsedRealtime()
             controller.play(
                 ListenRequest(
-                    entry = book.entry,
+                    entry = repo.withLibraryInfo(book.entry),
                     installment = chapter.installment,
                     installmentIndex = chapterIndex,
                     content = chapter.content,
@@ -220,7 +241,18 @@ class ListeningSession(
         for (i in from until minOf(count, from + MAX_SKIPPED_CHAPTERS)) {
             val result = play(key, i, timerEvent = TimerEvent.CHAPTER)
             if (result.isSuccess) return
-            Log.w(TAG, "chapter $i of $key cannot be read; skipping it", result.exceptionOrNull())
+            val e = result.exceptionOrNull()
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // An online novel's chapter that can't be fetched now (no network, the site said
+            // no) isn't broken: stop at it, to go on from there later, instead of skipping it.
+            if (repo.isOnline(key)) {
+                Log.w(TAG, "chapter $i of $key cannot be fetched; stopping there", e)
+                safely("save the position") { repo.saveProgress(key, i, 0, 0, 0f) }
+                endOfListening()
+                Toast.makeText(appContext, "Listening stopped: the next chapter couldn't be fetched (${e?.message ?: "no connection"})", Toast.LENGTH_LONG).show()
+                return
+            }
+            Log.w(TAG, "chapter $i of $key cannot be read; skipping it", e)
         }
         endOfListening()
     }
@@ -334,7 +366,7 @@ class ListeningSession(
         val millis = now - playingSince
         playingSince = now
         if (!restart) playingBook = null
-        scope.launch { repo.addTime(key, VisitMode.LISTEN, millis) }
+        scope.launch { safely("record listening time") { repo.addTime(key, VisitMode.LISTEN, millis) } }
     }
 
     // ---- Sleep timer ----------------------------------------------------------------------
@@ -370,7 +402,7 @@ class ListeningSession(
     private val nightTimer: Boolean
         get() {
             val s = speech.settings.value
-            if (!s.bedtime || s.sleepTimerSeconds != SleepTimer.OFF || s.bedtimeSeconds <= 0) return false
+            if (!s.bedtime || nightOff || s.sleepTimerSeconds != SleepTimer.OFF || s.bedtimeSeconds <= 0) return false
             val now = LocalTime.now()
             return SleepTimer.atNight(s.bedtimeStart, s.bedtimeEnd, now.hour * 60 + now.minute)
         }
@@ -418,6 +450,7 @@ class ListeningSession(
                 stopCountdown()
                 heldMs = null
                 extraSeconds = 0
+                nightOff = false
                 showIdle()
             }
             else -> Unit
@@ -430,7 +463,8 @@ class ListeningSession(
         val length = countdownLength
         endsAt = System.currentTimeMillis() + ms
         val night = fromNightTimer
-        _sleepTimer.value = SleepTimerState(length, endsAt, ms, timerSeconds, night)
+        fullMs = maxOf(length * 1000L, ms)
+        _sleepTimer.value = SleepTimerState(length, endsAt, ms, timerSeconds, night, fullMs)
         watchShake(true)
         timerJob = scope.launch {
             controller.connect()
@@ -438,7 +472,7 @@ class ListeningSession(
             while (true) {
                 val left = endsAt - System.currentTimeMillis()
                 if (left <= 0) break
-                _sleepTimer.value = SleepTimerState(length, endsAt, left, timerSeconds, night)
+                _sleepTimer.value = SleepTimerState(length, endsAt, left, timerSeconds, night, fullMs)
                 if (!warned && left <= WARNING_BEFORE_MS) {
                     warned = true
                     playWarning()
@@ -523,6 +557,8 @@ class ListeningSession(
                 remainingMs = heldMs ?: (length * 1000L),
                 setting = timerSeconds,
                 night = fromNightTimer,
+                // A held time keeps the bar where it was; otherwise it starts again full.
+                fullMs = if (heldMs != null) maxOf(length * 1000L, fullMs, heldMs ?: 0L) else length * 1000L,
             )
             timerSeconds == SleepTimer.END_OF_CHAPTER -> SleepTimerState(SleepTimer.END_OF_CHAPTER, endsAt = null, remainingMs = null)
             else -> null
@@ -566,6 +602,80 @@ class ListeningSession(
         runCatching { vibrator?.vibrate(VibrationEffect.createOneShot(70, VibrationEffect.DEFAULT_AMPLITUDE)) }
     }
 
+    /** The sleep timer as the media controls' progress bar shows it. */
+    private fun clockFor(t: SleepTimerState?): SleepClock? = when {
+        t == null -> null
+        t.seconds == SleepTimer.END_OF_CHAPTER -> SleepClock(0, null, 0, endOfChapter = true)
+        else -> SleepClock(
+            lengthMs = maxOf(t.fullMs, t.seconds * 1000L),
+            endsAt = t.endsAt,
+            // Only while held: a running clock is fixed by its end, so it changes rarely.
+            leftMs = if (t.endsAt == null) t.remainingMs ?: 0L else 0L,
+        )
+    }
+
+    /** A button of the media controls that the app carries out. */
+    private fun onCommand(command: AppCommand) {
+        when (command) {
+            AppCommand.NEXT_CHAPTER -> skipChapter(+1)
+            AppCommand.PREVIOUS_CHAPTER -> skipChapter(-1)
+            AppCommand.BOOKMARK -> bookmarkHere()
+            AppCommand.STOP -> stop()
+            AppCommand.TOGGLE_TIMER -> toggleTimer()
+        }
+    }
+
+    /**
+     * Next chapter, or back: to the start of this chapter, or to the one before when this one
+     * started only moments ago.
+     */
+    private fun skipChapter(by: Int) {
+        val st = state.value
+        val key = st.entry?.key ?: return
+        val current = st.installmentIndex
+        scope.launch {
+            val count = repo.open(key).getOrNull()?.installments?.size ?: return@launch
+            val justStarted = SystemClock.elapsedRealtime() - chapterStartedAt < CHAPTER_RESTART_MS
+            val target = when {
+                by > 0 -> current + 1
+                justStarted || st.ended -> current - 1
+                else -> current
+            }
+            if (target !in 0 until count) return@launch
+            play(key, target, timerEvent = null).onFailure { Log.w(TAG, "cannot skip to chapter $target of $key", it) }
+        }
+    }
+
+    /** Bookmarks the sentence being spoken (the media controls' bookmark button). */
+    private fun bookmarkHere() {
+        val st = state.value
+        val key = st.entry?.key ?: return
+        val pos = st.position ?: return
+        scope.launch {
+            val snippet = st.currentText?.trim()?.replace(Regex("\\s+"), " ")?.take(BOOKMARK_SNIPPET).orEmpty()
+            val added = safely("add a bookmark") {
+                repo.addBookmark(key, st.installmentIndex, pos.blockIndex, st.chunkStart.coerceAtLeast(0), snippet, note = "")
+            }
+            if (added) buzz()
+            Toast.makeText(appContext, if (added) "Bookmark added" else "Couldn't add the bookmark", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * The media controls' timer button: turns the timer (or tonight's night timer) off, or
+     * turns on the one chosen last.
+     */
+    private fun toggleTimer() {
+        if (_sleepTimer.value != null) {
+            if (fromNightTimer) nightOff = true
+            extraSeconds = 0
+            setSleepTimer(SleepTimer.OFF)
+        } else {
+            nightOff = false
+            setSleepTimer(speech.settings.value.lastTimerSeconds.takeIf { it != SleepTimer.OFF } ?: DEFAULT_TIMER_SECONDS)
+        }
+    }
+
     private fun noteFor(t: SleepTimerState?): String? = when {
         t == null -> null
         t.seconds == SleepTimer.END_OF_CHAPTER -> "Sleep at end of chapter"
@@ -599,6 +709,7 @@ class ListeningSession(
         shakeToResumeUntil = 0L
         heldMs = null
         extraSeconds = 0
+        nightOff = false
         showIdle()
         clearPlayingMark()
         requested = null
@@ -633,7 +744,29 @@ class ListeningSession(
 
         /** After the timer stops speech, a shake within this long plays on. */
         const val SHAKE_TO_RESUME_MS = 30_000L
+
+        /** "Previous chapter" this soon after a chapter started goes to the one before. */
+        const val CHAPTER_RESTART_MS = 10_000L
+        const val BOOKMARK_SNIPPET = 200
+
+        /** What the timer button turns on when no timer was ever chosen. */
+        const val DEFAULT_TIMER_SECONDS = 30 * 60
     }
+
+    /**
+     * Runs a database write that must not take the app down (e.g. a book deleted meanwhile, whose
+     * progress can no longer be saved); returns whether it worked.
+     */
+    private suspend fun safely(what: String, block: suspend () -> Unit): Boolean =
+        try {
+            block()
+            true
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "cannot $what", e)
+            false
+        }
 
     private fun withController(action: (ListenController) -> Unit) {
         scope.launch {
@@ -655,6 +788,8 @@ data class SleepTimerState(
     val remainingMs: Long?,
     val setting: Int = seconds,
     val night: Boolean = false,
+    /** What the countdown counts down from: [seconds], or more after a +5 (for progress bars). */
+    val fullMs: Long = seconds * 1000L,
 ) {
     val running: Boolean get() = endsAt != null
 }

@@ -57,6 +57,9 @@ import com.msy.sylph.playback.SleepTimer
 import com.msy.sylph.playback.TimerEvent
 import com.msy.sylph.playback.SpeechSettings
 import com.msy.sylph.playback.SpeechSettingsStore
+import com.msy.sylph.playback.MediaButton
+import com.msy.sylph.playback.MediaProgress
+import com.msy.sylph.playback.SkipStep
 import com.msy.sylph.playback.TimerSound
 import com.msy.sylph.playback.TimerSounds
 import com.msy.sylph.tts.android.TtsEngines
@@ -84,7 +87,7 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
     val preview = remember(s.enginePackage) { TtsPreview(context, s.enginePackage) }
     DisposableEffect(preview) { onDispose { preview.release() } }
 
-    var picking by remember { mutableStateOf<String?>(null) } // "engine" | "language" | "voice"
+    var picking by remember { mutableStateOf<String?>(null) } // "engine" | "language" | "voice" | "leftButton" | "rightButton"
     var editing by remember { mutableStateOf<Pair<Int, PronunciationEntry>?>(null) }
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -94,7 +97,14 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
     var nightLength by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth()) {
         PrimaryScrollableTabRow(selectedTabIndex = tab, edgePadding = 12.dp) {
-            SpeechTabs.forEachIndexed { i, title -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(title) }) }
+            SpeechTabs.forEachIndexed { i, title ->
+                Tab(
+                    selected = tab == i,
+                    onClick = { tab = i },
+                    text = { Text(title) },
+                    unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
             when (tab) {
@@ -139,7 +149,7 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
                 2 -> {
                     Section("Sleep timer")
                     Text(
-                        "Used every time speech starts. The media notification's -5 and +5 buttons change the time left.",
+                        "Used every time speech starts. The media notification's buttons can change the time left (see Controls).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -189,6 +199,37 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
                     }
                 }
                 3 -> {
+                    Section("Previous and next")
+                    Text(
+                        "The buttons of the media notification, the lock screen, headsets and cars. The app's own buttons always skip a sentence.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SkipStep.entries.forEach { step ->
+                        RadioRow(step.label, step.summary, s.skipStep == step) { store.update { it.copy(skipStep = step) } }
+                    }
+
+                    Section("Extra buttons")
+                    Text(
+                        "Shown beside previous and next. Some phones show them only when the notification is expanded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Choice("Left", s.leftButton.label) { picking = "leftButton" }
+                    Choice("Right", s.rightButton.label) { picking = "rightButton" }
+
+                    Section("Progress bar")
+                    MediaProgress.entries.forEach { p ->
+                        RadioRow(p.label, p.summary, s.mediaProgress == p) { store.update { it.copy(mediaProgress = p) } }
+                    }
+                    Text(
+                        "Dragging the bar changes the time left on the sleep timer, or goes to that part of the chapter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                4 -> {
                     Section("Pronunciation")
                     Text(
                         "Words the voice should say differently, e.g. names. Applied before speaking; the text on the page is unchanged.",
@@ -279,6 +320,19 @@ fun SpeechSettingsScreen(store: SpeechSettingsStore, modifier: Modifier = Modifi
     }
 
     when (picking) {
+        "leftButton", "rightButton" -> {
+            val left = picking == "leftButton"
+            PickerDialog(
+                title = if (left) "Left button" else "Right button",
+                options = MediaButton.entries.map { it.name to it.label },
+                selected = (if (left) s.leftButton else s.rightButton).name,
+                onDismiss = { picking = null },
+            ) { name ->
+                val button = MediaButton.entries.firstOrNull { it.name == name } ?: MediaButton.NONE
+                store.update { if (left) it.copy(leftButton = button) else it.copy(rightButton = button) }
+                picking = null
+            }
+        }
         "engine" -> PickerDialog(
             title = "Engine",
             options = listOf<Pair<String?, String>>(null to "System default") + engines.map { it.packageName to it.label },
@@ -437,13 +491,24 @@ private fun PickerDialog(
     )
 }
 
-private val SpeechTabs = listOf("Voice", "Speed", "Timer", "Words", "Behaviour")
+private val SpeechTabs = listOf("Voice", "Speed", "Timer", "Controls", "Words", "Behaviour")
 
 @Composable
 private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(12.dp))
         Text(label)
+    }
+}
+
+@Composable
+private fun RadioRow(label: String, summary: String, selected: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.padding(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

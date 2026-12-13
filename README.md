@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.3.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium
+  <b>v0.4.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
 </p>
 
 ---
@@ -36,15 +36,38 @@
   faded with a check, part-read ones show how far you got. Long-press to mark read / unread.
 - **Book details** with a chapter seek bar, *go to chapter #*, and read / listening markers;
   chapter filters, sorting and a fast-scroll bar for long books.
-- **Categories**, display options, and a full-screen cover you can share, save or change.
+- **Filter, sort, display and group** like TachiyomiSY: tri-state filters (downloaded,
+  unread, started, bookmarked, completed); sort by title, chapters, last read, last update
+  check, unread count, latest chapter, chapter fetch date, date added or random; compact,
+  comfortable, cover-only or list display with items per row and cover badges; tabs by
+  category, source, status or author, or ungrouped. Search the library by title, author or
+  source.
+- **Categories** and a full-screen cover you can share, save or change.
 - **Statistics**: books started and completed, chapters read, time spent reading and listening.
+- **Open with / Share**: send an EPUB to Sylph from your file manager, browser or chat app.
 
 ### Browse
 - **Online catalogues (OPDS)**: Project Gutenberg is built in; add your own **Calibre**,
   **Calibre-Web**, **Kavita** or **Komga** server, with a user name and password if it asks
-  for one (kept on the phone, never in backups).
+  for one (Basic or Digest sign-in; kept on the phone, never in backups).
 - Browse, search and scroll endless lists; each book has a page with its cover, details and
   every EPUB edition, smallest first. **Download** puts it straight into your library.
+- **Sources, Extensions and Migrate** tabs, like Mihon: the last used and **pinned** sources
+  come first, web sources are grouped by language with a **Latest** button, and **global
+  search** asks every source (or the pinned ones) at once.
+- **Migrate** a book to another source (or an EPUB to a web novel): read chapters, bookmarks,
+  history, categories and a custom cover carry over; *Copy* keeps both.
+
+### Web novels
+- **LNReader plugins**: add a plugin repository you trust in *Browse › Extensions* (Sylph
+  ships none), then install, update or remove the sources you want.
+- Browse a source's **popular** and **latest** novels, **search** and **filter**; every novel
+  has a page with its cover, summary, genres and chapters.
+- **Add to library**, then read and **listen** like an EPUB: the next chapters load ahead.
+  **Download** chapters to read or listen offline, and check one novel or the whole library
+  for **new chapters**.
+- Sources' own **settings** (such as *Hide locked chapters*), and a **built-in web page**
+  for sites that check for bots. When a site refuses, Sylph says so and offers to open it.
 
 ### Reader
 - Real **pages** like an e-reader, not a scrolling web view: justified serif text, running
@@ -69,6 +92,9 @@
 - **Sleep timer**: presets, end of chapter or any length; warning sound and fade-out; −5 / +5
   min in the notification; restarts on the events you choose. A **night timer** stops
   late-night listening on its own, and **shaking the phone** just after it stops resumes.
+- **Your notification buttons**: choose the two extra buttons beside previous / next (sleep
+  timer, speed, paragraph, chapter, bookmark, stop), what previous / next skip, and whether
+  the progress bar counts down the sleep timer or shows the chapter.
 - Engine, language, voice, **speed and pitch**, and a **pronunciation dictionary**.
 - **Pauses for calls** and carries on afterwards.
 - **Keeps going after Android stops the app**: press play on your headset, Bluetooth
@@ -77,6 +103,8 @@
   the screen off.
 
 ### Your data
+- **Incognito mode** (no history or progress kept) and **Downloaded only** (only what is on
+  the phone, nothing fetched to read) are switches at the top of *More*, with a banner while on.
 - A **storage folder** you choose on first start, like Mihon: a copy of every imported book
   and automatic **backups**. Back up or restore by hand in *More → Data and storage*.
 
@@ -86,10 +114,10 @@
 
 ## Install
 
-1. Download `Sylph-0.3.0.apk` from the [v0.3.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.3.0).
+1. Download `Sylph-0.4.0.apk` from the [v0.4.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.4.0).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1, 0.1.1 or 0.2.0? Install 0.3.0 over it; your library and progress are kept.
+Already on 0.1 to 0.3.0? Install 0.4.0 over it; your library and progress are kept.
 
 > From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
 > the previews were signed with, so you don't need to uninstall anything (the earlier note
@@ -111,6 +139,11 @@ cd SYlph
 ```
 
 Or open the folder in Android Studio, pick a device and press **Run**.
+
+The JavaScript libraries given to web novel plugins are prebuilt into
+`source/lnreader/src/main/resources/lnreader/libs.js`, with their licences in `NOTICE.txt`
+beside it. To rebuild them (Node.js 20 or newer): `cd tools/lnreader-libs`, then
+`npm ci` and `npm run build`.
 
 Release builds are signed only when `keystore.properties` exists in the project folder
 (it is git-ignored). `scripts/setup-release-signing.ps1` creates it; without it,
@@ -139,12 +172,14 @@ core/database        Room: books, progress, history, categories, bookmarks
 core/data            Library repository, listening session
 feature/library      Library, history, book details
 feature/reader       Paginated reader, highlighting, reader settings
-feature/browse       Browse tab: OPDS catalogues, search, downloads
+feature/browse       Browse tab: OPDS catalogues, web novel sources, Extensions
 reader/epub          Readium-based EPUB import
 tts/api, tts/android Speech engine contracts and the Android engine
 playback             Media3 session that plays synthesised speech
 source/api           Source / extension contracts (for later online sources)
 source/opds          OPDS 1.x client and parser (JVM)
+source/lnreader      LNReader plugin host: repositories, QuickJS runtime (JVM)
+tools/lnreader-libs  npm bundle of the libraries plugins require
 ```
 
 More detail: [docs/architecture.md](docs/architecture.md).
@@ -154,7 +189,9 @@ More detail: [docs/architecture.md](docs/architecture.md).
 - [x] **0.1** — local EPUB library, paginated reader, listening with sentence and word highlight
 - [x] **0.2** — sleep timer, voice / speed / pitch settings, search, bookmarks, categories, backups
 - [x] **0.3** — Browse: OPDS catalogues and downloads; listening survives Android stopping the app
-- [ ] **0.4** — web novels: LNReader-style plugins, read and listened to like EPUBs
+- [x] **0.4** — web novels: LNReader plugins, read and listened to like EPUBs; TachiyomiSY-style
+  library filters, sorts and groups; Browse tabs with pins, global search and migration;
+  incognito and downloaded-only modes; open / share EPUBs
 - [ ] **0.5** — manga: press *Library* again to switch Novels · Manga · Anime; manga reader,
       local and server comics, Mihon extensions
 - [ ] **0.6** — anime: ExoPlayer player, *open in* VLC / Just Player / MX / mpv, Aniyomi-style

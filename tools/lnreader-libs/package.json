@@ -1,0 +1,17 @@
+{
+  "name": "sylph-lnreader-libs",
+  "private": true,
+  "description": "The libraries LNReader plugins require(), bundled for Sylph's QuickJS plugin host, with their licences in NOTICE.txt. Run `npm ci && npm run build`; the output is committed.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@noble/ciphers": "2.5.0",
+    "cheerio": "1.0.0-rc.12",
+    "core-js": "3.51.0",
+    "dayjs": "1.11.23",
+    "esbuild": "0.28.2",
+    "htmlparser2": "8.0.2"
+  }
+}

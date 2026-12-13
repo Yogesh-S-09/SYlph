@@ -609,7 +609,14 @@ fun ReaderScreen(
             ) {
                 Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(message, color = MaterialTheme.colorScheme.onErrorContainer)
-                    TextButton(onClick = vm::errorShown) { Text("OK") }
+                    Row {
+                        if (vm.canRetry) TextButton(onClick = vm::retry) { Text("Try again") }
+                        // Opened on a chapter that can't be read: nothing to go back to, so on.
+                        if (vm.brokenChapterWithNext != null) {
+                            TextButton(onClick = vm::skipBrokenChapter) { Text("Next chapter") }
+                        }
+                        TextButton(onClick = vm::errorShown) { Text("OK") }
+                    }
                 }
             }
         }
@@ -639,6 +646,7 @@ fun ReaderScreen(
         val search by vm.search.collectAsStateWithLifecycle()
         SearchSheet(
             search = search,
+            downloadedOnly = vm.isOnline,
             onQuery = vm::search,
             onOpen = { hit ->
                 showSearch = false
@@ -1006,7 +1014,7 @@ private fun ContentsSheet(
                     },
                     modifier = Modifier
                         .alpha(if (read && index != current) 0.45f else 1f)
-                        .pointerInput(index) { detectTapGestures { onOpen(index) } },
+                        .clickable { onOpen(index) },
                 )
             }
         }

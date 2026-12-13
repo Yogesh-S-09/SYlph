@@ -166,6 +166,31 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.4.0",
+        listOf(
+            "Web novels: add an LNReader plugin repository in Browse › Extensions, install sources, " +
+                "then browse, search and filter them",
+            "Add web novels to your library, then read and listen to them like EPUBs; the next chapters " +
+                "load ahead",
+            "Download chapters to read and listen offline; check one novel or the whole library for " +
+                "new chapters",
+            "Sources' own settings (such as hiding locked chapters), and a built-in web page for sites " +
+                "that check for bots",
+            "Library: filter, sort, display and group like TachiyomiSY (downloaded, unread, started, " +
+                "bookmarked, completed; nine orders; grid or list; tabs by category, source, status or author), and search",
+            "Browse: Sources, Extensions and Migrate tabs, pinned and last-used sources, Latest buttons and " +
+                "a global search",
+            "Migrate a book to another source, keeping read chapters, bookmarks, history and categories",
+            "More: Incognito mode and Downloaded only",
+            "Open EPUB files with Sylph, or share them to it, from other apps",
+            "Choose the notification's extra buttons (sleep timer, speed, paragraph, chapter, bookmark, " +
+                "stop); its progress bar can count down the sleep timer",
+            "Calibre's default Digest sign-in now works",
+            "Fixes: a restore asks before it replaces your library, a removed book stops being read " +
+                "aloud, failed imports leave nothing behind, edited details survive a re-import, and more",
+        ),
+    ),
+    ChangelogEntry(
         "0.3.0",
         listOf(
             "Browse: online catalogues (OPDS). Project Gutenberg is built in; add your own Calibre, " +
@@ -202,6 +227,9 @@ private val Changelog = listOf(
 
 private data class License(val name: String, val by: String, val license: String, val url: String)
 
+/** The full licence texts of the JavaScript libraries given to sources (also inside the app). */
+private val SOURCE_NOTICES = "${SylphLinks.REPOSITORY}/blob/main/source/lnreader/src/main/resources/lnreader/NOTICE.txt"
+
 private val Licenses = listOf(
     License("AndroidX, Jetpack Compose, Room, Media3, Navigation 3", "Google / The Android Open Source Project", "Apache License 2.0", APACHE),
     License("Kotlin, kotlinx.coroutines", "JetBrains", "Apache License 2.0", APACHE),
@@ -210,6 +238,17 @@ private val Licenses = listOf(
     License("jsoup", "Jonathan Hedley", "MIT License", "https://jsoup.org/license"),
     License("OkHttp, Okio", "Square, Inc.", "Apache License 2.0", APACHE),
     License("Coil", "Coil Contributors", "Apache License 2.0", APACHE),
+    License("QuickJS (runs web novel sources)", "Fabrice Bellard, Charlie Gordon", "MIT License", "https://bellard.org/quickjs/"),
+    License("quickjs-kt", "dokar3", "Apache License 2.0", APACHE),
+    License(
+        "cheerio, htmlparser2, parse5, css-select, domutils, entities (for sources)",
+        "Matt Mueller, Felix Böhm, Ivan Nikulin and contributors",
+        "MIT, BSD 2-Clause and ISC licenses",
+        SOURCE_NOTICES,
+    ),
+    License("Day.js (for sources)", "iamkun", "MIT License", SOURCE_NOTICES),
+    License("core-js (for sources)", "Denis Pushkarev", "MIT License", SOURCE_NOTICES),
+    License("noble-ciphers (for sources)", "Paul Miller", "MIT License", SOURCE_NOTICES),
     License("Material Symbols (icons)", "Google", "Apache License 2.0", APACHE),
     License("Noto Serif (font)", "Google", "SIL Open Font License 1.1", OFL),
     License("Source Sans Pro (font)", "Adobe", "SIL Open Font License 1.1", OFL),
@@ -247,10 +286,10 @@ fun PrivacyPolicyScreen() {
     ) {
         PolicySection(
             "Your data stays on your device",
-            "Sylph has no account, no analytics, no ads and no tracking. Your books, covers, reading " +
-                "progress, history, categories, statistics and catalogues are stored only in the app's " +
-                "private storage on this device, and are removed when you uninstall Sylph. User names " +
-                "and passwords for catalogues are never included in backups.",
+            "Sylph has no account, no analytics, no ads and no tracking. Your books, web novels, covers, " +
+                "reading progress, history, categories, statistics, catalogues and sources are stored only " +
+                "in the app's private storage on this device, and are removed when you uninstall Sylph. " +
+                "User names and passwords for catalogues are never included in backups.",
         )
         PolicySection(
             "Network",
@@ -258,6 +297,13 @@ fun PrivacyPolicyScreen() {
                 "catalogues you open (Project Gutenberg, or servers you add) and downloads the books " +
                 "you choose; a catalogue's user name and password are sent only to that catalogue's " +
                 "server. \"Check for updates\" asks GitHub (api.github.com) for the latest release. " +
+                "Web novel sources are plugins you install from repositories you add: when you browse, " +
+                "search, read, download or check for new chapters, the source loads pages from its site, " +
+                "which sees what you search for there, as it would in a browser. Sources run in a separate " +
+                "JavaScript engine inside Sylph; they can reach the internet and keep their own settings, " +
+                "but can't see your library or files. Sites opened in Sylph's web page share their " +
+                "cookies with the sources, so passing a site's bot check works for both; these cookies " +
+                "stay on this device. " +
                 "Each site's own privacy policy applies to its requests. Links you open (releases, " +
                 "licences, source code) open in your browser.",
         )
@@ -270,8 +316,8 @@ fun PrivacyPolicyScreen() {
         )
         PolicySection(
             "Permissions",
-            "Notifications: to show the playback controls while listening. Internet: for Browse and " +
-                "the update check. Battery optimisation: Sylph can ask Android not to stop it in the " +
+            "Notifications: to show the playback controls while listening. Internet: for Browse, web " +
+                "novels and the update check. Battery optimisation: Sylph can ask Android not to stop it in the " +
                 "background, so listening isn't cut off; you decide in the system dialog. Files you " +
                 "import, and images you pick as covers, are opened only through the system file " +
                 "picker. Saving a cover writes it to Pictures/Sylph.",

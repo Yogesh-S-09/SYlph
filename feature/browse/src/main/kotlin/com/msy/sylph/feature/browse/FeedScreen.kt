@@ -356,7 +356,7 @@ internal class FeedViewModel(private val client: OpdsClient, private val url: St
                 State(
                     loading = false,
                     error = e.message ?: "Couldn't load the catalogue",
-                    needsSignIn = e is OpdsAuthException && !e.digest,
+                    needsSignIn = e is OpdsAuthException && e.unsupported == null,
                 )
             }
         }

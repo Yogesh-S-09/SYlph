@@ -2,6 +2,7 @@ package com.msy.sylph.feature.browse
 
 import android.content.Context
 import androidx.core.content.edit
+import com.msy.sylph.source.opds.DigestChallenge
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -9,9 +10,11 @@ import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** An OPDS catalogue in Browse: Project Gutenberg, or the user's own Calibre / Kavita / Komga server. */
 data class Catalogue(
@@ -66,21 +69,62 @@ class CatalogueStore(context: Context) {
 
     fun rememberBook(bookKey: String, keys: List<String>) = prefs.edit { keys.forEach { putString(BOOK_PREFIX + it, bookKey) } }
 
+    /** How each server (scheme, host and port) asked to sign in last: answered straight away next time. */
+    private val schemes = ConcurrentHashMap<String, Any>()
+
     /**
-     * Adds the user name and password of the catalogue on a request's server (same scheme,
-     * host and port), unless the request carries its own. OkHttp drops the header on a
-     * redirect to another server.
+     * Signs requests in with the user name and password of the catalogue on their server (same
+     * scheme, host and port), unless a request carries its own. Digest sign-in (Calibre's on
+     * http) sends only a hash of the password; Basic sends the password itself, so over plain
+     * http it is only sent once the server asks for it. OkHttp drops the header on a redirect
+     * to another server.
      */
     val signIn = Interceptor { chain ->
         val request = chain.request()
-        val login = if (request.header("Authorization") == null) credentialsFor(request.url) else null
-        chain.proceed(if (login != null) request.newBuilder().header("Authorization", login).build() else request)
+        val login = if (request.header("Authorization") == null) loginFor(request.url) else null
+        if (login == null) return@Interceptor chain.proceed(request)
+        val (user, password) = login
+        val origin = "${request.url.scheme}://${request.url.host}:${request.url.port}"
+        val known = schemes[origin]
+        val first = when {
+            known is DigestChallenge -> request.signedIn(known.authorization(request.method, pathOf(request), user, password))
+            known == BASIC || request.url.isHttps -> request.signedIn(Credentials.basic(user, password, Charsets.UTF_8))
+            else -> request
+        }
+        val response = chain.proceed(first)
+        if (response.code != 401) return@Interceptor response
+
+        // Asked to sign in: Digest when offered (the password isn't sent), else Basic.
+        val challenges = response.challenges()
+        val digest = challenges.firstOrNull { it.scheme.equals("Digest", ignoreCase = true) }?.let { DigestChallenge.parse(it.authParams) }
+        val sent = first.header("Authorization")
+        val retry = when {
+            // The first answer to this challenge, or a new nonce after the old one expired.
+            digest != null && (sent?.startsWith("Digest", ignoreCase = true) != true || digest.stale) -> {
+                schemes[origin] = digest
+                first.signedIn(digest.authorization(first.method, pathOf(first), user, password))
+            }
+            digest == null && sent == null && challenges.any { it.scheme.equals("Basic", ignoreCase = true) } -> {
+                schemes[origin] = BASIC
+                first.signedIn(Credentials.basic(user, password, Charsets.UTF_8))
+            }
+            // Turned down: the user name or password is wrong (or the sign-in kind unknown).
+            else -> return@Interceptor response
+        }
+        response.close()
+        chain.proceed(retry)
     }
 
-    private fun credentialsFor(url: HttpUrl): String? = _catalogues.value.firstOrNull { c ->
+    private fun Request.signedIn(authorization: String): Request = newBuilder().header("Authorization", authorization).build()
+
+    /** The request's path and query, as Digest signs it. */
+    private fun pathOf(request: Request): String =
+        request.url.encodedPath + (request.url.encodedQuery?.let { "?$it" } ?: "")
+
+    private fun loginFor(url: HttpUrl): Pair<String, String>? = _catalogues.value.firstOrNull { c ->
         val u = c.url.toHttpUrlOrNull()
         c.hasSignIn && u != null && u.scheme == url.scheme && u.host.equals(url.host, ignoreCase = true) && u.port == url.port
-    }?.let { Credentials.basic(it.username!!, it.password.orEmpty()) }
+    }?.let { it.username!! to it.password.orEmpty() }
 
     private fun load(): List<Catalogue> {
         val json = prefs.getString(KEY_CATALOGUES, null) ?: return PRESETS // first start
@@ -121,6 +165,9 @@ class CatalogueStore(context: Context) {
     companion object {
         private const val KEY_CATALOGUES = "catalogues"
         private const val BOOK_PREFIX = "book:"
+
+        /** In [schemes]: the server asked for Basic sign-in. */
+        private val BASIC = Any()
 
         val GUTENBERG = Catalogue(
             id = "gutenberg",

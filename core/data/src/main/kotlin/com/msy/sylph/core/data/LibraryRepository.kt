@@ -5,32 +5,44 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.room.withTransaction
 import com.msy.sylph.core.database.BookCategoryEntity
+import com.msy.sylph.core.database.BookEntity
 import com.msy.sylph.core.database.BookTime
+import com.msy.sylph.core.database.BookWithProgress
 import com.msy.sylph.core.database.BookmarkEntity
 import com.msy.sylph.core.database.CategoryEntity
-import com.msy.sylph.core.database.TimeSpentEntity
-import com.msy.sylph.core.database.BookEntity
-import com.msy.sylph.core.database.BookWithProgress
 import com.msy.sylph.core.database.ChapterProgressEntity
 import com.msy.sylph.core.database.HistoryEntity
 import com.msy.sylph.core.database.ProgressEntity
 import com.msy.sylph.core.database.SylphDatabase
+import com.msy.sylph.core.database.TimeSpentEntity
+import com.msy.sylph.core.model.Book
+import com.msy.sylph.core.model.Entry
+import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.TextBlock
 import com.msy.sylph.reader.epub.EpubBook
 import com.msy.sylph.reader.epub.EpubLibrary
+import java.io.File
+import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.InputStream
 
 /**
  * The local library: imported EPUBs, where each one was left (progress) and which
@@ -42,10 +54,14 @@ class LibraryRepository(
     private val epubs: EpubLibrary,
     /** Where custom covers picked by the user are stored. */
     private val coversDir: File,
+    /** Novels from online sources (null: only EPUBs). */
+    private val web: WebLibrary? = null,
+    /** Incognito mode (More): nothing read or listened to is remembered. */
+    private val incognito: () -> Boolean = { false },
 ) {
     private val lock = Mutex()
-    private val openBooks = object : LinkedHashMap<String, EpubBook>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, EpubBook>): Boolean =
+    private val openBooks = object : LinkedHashMap<String, Book>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Book>): Boolean =
             (size > MAX_OPEN_BOOKS).also { if (it) eldest.value.close() }
     }
     private val chapters = object : LinkedHashMap<String, Chapter>(8, 0.75f, true) {
@@ -53,9 +69,16 @@ class LibraryRepository(
     }
 
     val library: Flow<List<LibraryBook>> =
-        combine(db.books().observeLibrary(), db.categories().observeMemberships()) { rows, memberships ->
+        combine(
+            db.books().observeLibrary(),
+            db.categories().observeMemberships(),
+            web?.downloadCounts ?: flowOf(emptyMap()),
+        ) { rows, memberships, downloads ->
             val byBook = memberships.groupBy({ it.bookKey }, { it.categoryId })
-            rows.map { it.toModel(byBook[it.book.key].orEmpty().toSet()) }
+            rows.map { it.toModel(byBook[it.book.key].orEmpty().toSet(), downloads) }
+        }.onEach { books ->
+            // Online novels not counted yet are, once; the library shows the counts then.
+            web?.countDownloads(books.filterNot { it.isLocal }.map { it.key })
         }
 
     val categories: Flow<List<Category>> =
@@ -81,6 +104,20 @@ class LibraryRepository(
     suspend fun lastRead(): Pair<String, String>? = db.books().lastRead()?.let { it.key to it.title }
 
     suspend fun title(key: String): String? = db.books().get(key)?.title
+
+    /**
+     * [entry] (from the book's file) with the title, authors, description and cover the library
+     * shows, which the user may have changed: for the reader, the notification and the mini player.
+     */
+    suspend fun withLibraryInfo(entry: Entry): Entry {
+        val row = db.books().get(entry.key) ?: return entry
+        return entry.copy(
+            title = row.title,
+            authors = row.authors.split(", ").filter { it.isNotBlank() },
+            description = row.description ?: entry.description,
+            coverUrl = (row.customCoverPath ?: row.coverPath)?.let { Uri.fromFile(File(it)).toString() } ?: entry.coverUrl,
+        )
+    }
 
     suspend fun coverPath(key: String): String? = db.books().get(key)?.let { it.customCoverPath ?: it.coverPath }
 
@@ -131,9 +168,166 @@ class LibraryRepository(
         }
     }
 
-    suspend fun open(key: String): Result<EpubBook> = lock.withLock {
+    /** Reads a book file that was put back again (its cover image is made anew); keeps the user's edits. */
+    suspend fun refreshFile(key: String) {
+        epubs.open(File(key)).onSuccess { book ->
+            register(book)
+            book.close()
+        }
+    }
+
+    suspend fun open(key: String): Result<Book> = lock.withLock {
         openBooks[key]?.let { return@withLock Result.success(it) }
-        epubs.open(File(key)).onSuccess { openBooks[key] = it }
+        val opened: Result<Book> = if (WebKey.isWeb(key)) {
+            val online = web ?: return@withLock Result.failure(IllegalStateException("Online novels can't be opened here"))
+            runCatching { online.open(key) }
+        } else {
+            epubs.open(File(key))
+        }
+        opened.onSuccess { openBooks[key] = it }
+    }
+
+    /** Whether [key] is a novel from an online source (not an EPUB). */
+    fun isOnline(key: String) = WebKey.isWeb(key)
+
+    /** The library key a novel from [source] at [path] has (or would have). */
+    fun onlineKey(source: String, path: String) = WebKey.of(source, path)
+
+    /**
+     * Adds a novel from an online source to the library (or updates its chapter list if it is
+     * there already, keeping what the user edited). Returns its key.
+     */
+    suspend fun addOnline(source: String, path: String, novel: OnlineNovel): String {
+        val online = web ?: error("Online novels can't be added here")
+        val key = WebKey.of(source, path)
+        val (stored, added) = online.save(key, novel)
+        upsertOnline(key, stored, added)
+        forget(key)
+        return key
+    }
+
+    /** Fetches an online novel's details and chapter list again; returns how many chapters are new. */
+    suspend fun refreshOnline(key: String): Result<Int> = runCatching {
+        val online = web ?: error("Online novels can't be updated here")
+        val (stored, added) = online.refresh(key)
+        upsertOnline(key, stored, added)
+        forget(key)
+        added
+    }
+
+    /** What checking the library's online novels for new chapters found. */
+    data class OnlineUpdate(
+        val checked: Int,
+        /** Titles of novels with new chapters, and how many. */
+        val updated: List<Pair<String, Int>>,
+        /** Titles of novels that couldn't be checked, and why. */
+        val failed: List<Pair<String, String>>,
+    )
+
+    /** Checks every online novel in the library for new chapters, one after another, gently. */
+    suspend fun refreshAllOnline(onProgress: (done: Int, total: Int) -> Unit): OnlineUpdate {
+        val novels = library.first().filter { isOnline(it.key) }
+        val updated = ArrayList<Pair<String, Int>>()
+        val failed = ArrayList<Pair<String, String>>()
+        onProgress(0, novels.size)
+        for ((i, book) in novels.withIndex()) {
+            if (i > 0) delay(UPDATE_PAUSE_MS)
+            refreshOnline(book.key)
+                .onSuccess { added -> if (added > 0) updated += book.title to added }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    failed += book.title to (e.message ?: "the source failed")
+                }
+            onProgress(i + 1, novels.size)
+        }
+        return OnlineUpdate(novels.size, updated, failed)
+    }
+
+    /** What is kept of an online novel: where it comes from, and its chapter count. */
+    suspend fun onlineInfo(key: String): WebLibrary.Stored? = web?.stored(key)
+
+    /** Indexes of an online novel's chapters that are on the device. */
+    suspend fun downloadedChapters(key: String): Set<Int> = web?.downloaded(key).orEmpty()
+
+    /** The name of the source an online novel comes from, if it is installed. */
+    fun onlineSourceName(key: String): String? = web?.sourceName(key)
+
+    /** An online novel's page on its site. */
+    suspend fun onlineWebUrl(key: String): Result<String> = runCatching {
+        web?.webUrl(key) ?: error("This novel has no web page")
+    }
+
+    /** Chapter downloads of online novels in progress, by key. */
+    val downloads: StateFlow<Map<String, WebLibrary.DownloadProgress>> = web?.downloads ?: MutableStateFlow(emptyMap())
+
+    /** Downloads that ended (key, chapters fetched or why it stopped). */
+    val downloadResults: Flow<Pair<String, Result<Int>>> = web?.downloadResults ?: emptyFlow()
+
+    /** Fetches the online novel's chapters [indices] that aren't on the device yet, in the background. */
+    fun downloadChapters(key: String, indices: Collection<Int>) {
+        web?.download(key, indices)
+    }
+
+    fun cancelDownload(key: String) {
+        web?.cancelDownload(key)
+    }
+
+    suspend fun deleteDownloads(key: String) {
+        web?.deleteDownloads(key)
+        lock.withLock { chapters.keys.removeAll { it.startsWith("$key#") } }
+    }
+
+    /** Keeps an online novel's row up to date after its source was read ([newChapters] found). */
+    private suspend fun upsertOnline(key: String, stored: WebLibrary.Stored, newChapters: Int) {
+        val existing = db.books().get(key)
+        val now = System.currentTimeMillis()
+        val latest = withContext(Dispatchers.Default) { ReleaseDates.latest(stored.novel.chapters, now) }
+        db.books().upsert(
+            BookEntity(
+                key = key,
+                // What the user edited stays.
+                title = existing?.title ?: stored.novel.title,
+                authors = existing?.authors ?: stored.novel.authors.joinToString(", "),
+                coverPath = stored.cover?.absolutePath,
+                description = existing?.description ?: stored.novel.description,
+                language = existing?.language ?: web?.sourceLanguage(key),
+                chapterCount = stored.novel.chapters.size,
+                addedAt = existing?.addedAt ?: now,
+                lastReadAt = existing?.lastReadAt,
+                customCoverPath = existing?.customCoverPath,
+                // The source says how the novel stands, each time it is read.
+                status = stored.novel.status.takeIf { it != EntryStatus.UNKNOWN }?.name,
+                lastCheckedAt = now,
+                chaptersFetchedAt = if (existing == null || newChapters > 0) now else existing.chaptersFetchedAt ?: existing.addedAt,
+                latestChapterAt = latest ?: existing?.latestChapterAt,
+            ),
+        )
+    }
+
+    /** Fills in the status and dates of online novels added before the library kept them. */
+    suspend fun backfillOnlineInfo() {
+        val online = web ?: return
+        for (key in db.books().keys().filter(WebKey::isWeb)) {
+            val row = db.books().get(key) ?: continue
+            if (row.lastCheckedAt != null) continue
+            val stored = online.stored(key) ?: continue
+            val latest = withContext(Dispatchers.Default) { ReleaseDates.latest(stored.novel.chapters) }
+            db.books().upsert(
+                row.copy(
+                    status = row.status ?: stored.novel.status.takeIf { it != EntryStatus.UNKNOWN }?.name,
+                    language = row.language ?: online.sourceLanguage(key),
+                    lastCheckedAt = stored.updatedAt.takeIf { it > 0 } ?: row.addedAt,
+                    chaptersFetchedAt = row.chaptersFetchedAt ?: row.addedAt,
+                    latestChapterAt = row.latestChapterAt ?: latest,
+                ),
+            )
+        }
+    }
+
+    /** Drops the opened copy and parsed chapters of [key], so they are read again. */
+    private suspend fun forget(key: String) = lock.withLock {
+        openBooks.remove(key)?.close()
+        chapters.keys.removeAll { it.startsWith("$key#") }
     }
 
     suspend fun chapter(key: String, index: Int): Result<Chapter> = runCatching {
@@ -144,6 +338,11 @@ class LibraryRepository(
             ?: throw IndexOutOfBoundsException("Chapter ${index + 1} does not exist")
         val content = book.content(installment).getOrThrow()
         Chapter(index, installment, content).also { lock.withLock { chapters[cacheKey] = it } }
+    }.also { result ->
+        // A load that was given up (the reader moved on while a web chapter was fetched) is
+        // not a broken chapter.
+        val e = result.exceptionOrNull()
+        if (e is CancellationException) throw e
     }
 
     /**
@@ -161,7 +360,7 @@ class LibraryRepository(
         for ((index, installment) in book.installments.withIndex()) {
             // A chapter already open is not parsed again; others are not kept (a whole book).
             val content = lock.withLock { chapters["$key#$index"] }?.content
-                ?: book.content(installment).getOrNull()
+                ?: book.contentOffline(installment)
             val title = installment.title.ifBlank { "Chapter ${index + 1}" }
             content?.blocks?.forEach { block ->
                 var from = 0
@@ -183,6 +382,7 @@ class LibraryRepository(
      * [chapterFraction] is how far into the chapter the position is; 1 means its end.
      */
     suspend fun saveProgress(key: String, chapterIndex: Int, blockIndex: Int, charOffset: Int, chapterFraction: Float) {
+        if (incognito()) return
         val now = System.currentTimeMillis()
         val fraction = chapterFraction.coerceIn(0f, 1f)
         db.progress().upsert(ProgressEntity(key, chapterIndex, blockIndex, charOffset, fraction, now))
@@ -238,6 +438,7 @@ class LibraryRepository(
     private fun ChapterProgressEntity.toModel() = ChapterProgress(chapterIndex, blockIndex, charOffset, furthest, read)
 
     suspend fun recordVisit(key: String, chapterIndex: Int, chapterTitle: String, mode: VisitMode) {
+        if (incognito()) return
         db.history().upsert(HistoryEntity(key, chapterIndex, chapterTitle, mode.name, System.currentTimeMillis()))
     }
 
@@ -279,6 +480,95 @@ class LibraryRepository(
 
     /** Removes every history row of a book (reading progress and read marks are kept). */
     suspend fun removeBookHistory(key: String) = db.history().deleteBook(key)
+
+    /** Sets an EPUB's publication status (online novels take theirs from the source). */
+    suspend fun setStatus(key: String, status: EntryStatus) =
+        db.books().setStatus(key, status.takeIf { it != EntryStatus.UNKNOWN }?.name)
+
+    // --- Migration ----------------------------------------------------------------------
+
+    /** What a migration carries over to the new book. */
+    data class MigrationOptions(
+        /** Read chapters, where reading continues, bookmarks, history and time spent. */
+        val chapters: Boolean = true,
+        val categories: Boolean = true,
+        val customCover: Boolean = true,
+    )
+
+    /** A book's chapters as migration compares them. */
+    suspend fun chapterRefs(key: String): List<ChapterRef> =
+        open(key).getOrThrow().installments.map { ChapterRef(it.title, it.number) }
+
+    /**
+     * Carries what was done with the book [from] over to [to], another copy of the same novel
+     * already in the library, matching their chapters (see [ChapterMatch]). Places within a
+     * chapter can't be carried (the texts differ), so bookmarks and the reading position move
+     * to the start of their chapter. With [replace], [from] is removed afterwards (Mihon's
+     * "Migrate"); otherwise both stay ("Copy").
+     */
+    suspend fun migrate(from: String, to: String, options: MigrationOptions, replace: Boolean) {
+        require(from != to) { "That is the same book" }
+        val old = db.books().get(from) ?: error("The book to migrate is no longer in the library")
+        val new = db.books().get(to) ?: error("The new book isn't in the library")
+        val oldChapters = chapterRefs(from)
+        val newChapters = chapterRefs(to)
+        val pairs = withContext(Dispatchers.Default) { ChapterMatch.pairs(oldChapters, newChapters) }
+        val oldCover = old.customCoverPath?.takeIf { options.customCover && new.customCoverPath == null }
+        // Copy keeps the old book, so its cover file is copied; Migrate hands the file over.
+        val cover = if (oldCover == null || replace) {
+            oldCover
+        } else {
+            withContext(Dispatchers.IO) {
+                val source = File(oldCover)
+                if (!source.exists()) return@withContext null
+                coversDir.mkdirs()
+                File(coversDir, to.hashCode().toUInt().toString() + "-" + System.currentTimeMillis() + ".jpg")
+                    .also { source.copyTo(it, overwrite = true) }.absolutePath
+            }
+        }
+        db.withTransaction {
+            if (options.chapters) {
+                val now = System.currentTimeMillis()
+                val readOld = db.chapterProgress().all(from).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
+                val readAlready = db.chapterProgress().all(to).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
+                for (i in ChapterMatch.readInNew(oldChapters, newChapters, readOld, pairs) - readAlready) {
+                    db.chapterProgress().upsert(ChapterProgressEntity(to, i, 0, 0, 1f, read = true, updatedAt = now))
+                }
+                val position = db.progress().get(from)
+                val chapter = position?.let { pairs[it.chapterIndex] }
+                if (position != null && chapter != null && db.progress().get(to) == null) {
+                    db.progress().upsert(ProgressEntity(to, chapter, 0, 0, 0f, position.updatedAt))
+                }
+                for (b in db.bookmarks().all(from)) {
+                    val at = pairs[b.chapterIndex] ?: continue
+                    db.bookmarks().insert(b.copy(id = 0, bookKey = to, chapterIndex = at, blockIndex = 0, charOffset = 0))
+                }
+                for (h in db.history().all(from)) {
+                    val at = pairs[h.chapterIndex] ?: continue
+                    db.history().upsert(h.copy(bookKey = to, chapterIndex = at, chapterTitle = newChapters.getOrNull(at)?.title ?: h.chapterTitle))
+                }
+                for (t in db.timeSpent().all(from)) {
+                    val had = db.timeSpent().get(to, t.mode)?.millis ?: 0L
+                    db.timeSpent().upsert(TimeSpentEntity(to, t.mode, had + t.millis))
+                }
+            }
+            if (options.categories) {
+                db.categories().insertMemberships(db.categories().categoriesOf(from).map { BookCategoryEntity(to, it) })
+            }
+            if (cover != null) {
+                db.books().setCustomCover(to, cover)
+                // The old book's removal must leave the handed-over file.
+                if (replace) db.books().setCustomCover(from, null)
+            }
+            db.books().setDates(
+                to,
+                addedAt = if (replace) minOf(old.addedAt, new.addedAt) else new.addedAt,
+                lastReadAt = if (options.chapters) listOfNotNull(old.lastReadAt, new.lastReadAt).maxOrNull() else new.lastReadAt,
+            )
+        }
+        forget(to)
+        if (replace) delete(from)
+    }
 
     // --- Categories ---------------------------------------------------------------------
 
@@ -350,7 +640,7 @@ class LibraryRepository(
 
     /** Adds time spent reading or listening to [key]. */
     suspend fun addTime(key: String, mode: VisitMode, millis: Long) {
-        if (millis <= 0) return
+        if (millis <= 0 || incognito()) return
         db.withTransaction {
             if (db.books().get(key) == null) return@withTransaction
             val old = db.timeSpent().get(key, mode.name)?.millis ?: 0L
@@ -389,8 +679,14 @@ class LibraryRepository(
         )
     }
 
+    private val _deletions = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    /** Keys of books about to be removed (listening stops before their rows go). */
+    val deletions: SharedFlow<String> = _deletions
+
     /** Removes the book, its progress and history, and its files. */
     suspend fun delete(key: String) {
+        _deletions.emit(key)
         lock.withLock {
             openBooks.remove(key)?.close()
             chapters.keys.removeAll { it.startsWith("$key#") }
@@ -399,52 +695,74 @@ class LibraryRepository(
         db.books().delete(key)
         withContext(Dispatchers.IO) {
             custom?.let { File(it).delete() }
+            if (WebKey.isWeb(key)) return@withContext
             val file = File(key)
             File(file.parentFile, file.nameWithoutExtension + ".png").delete()
             file.delete()
         }
+        if (WebKey.isWeb(key)) web?.delete(key)
     }
 
     private suspend fun register(book: EpubBook) {
         val entry = book.entry
         val existing = db.books().get(entry.key)
+        // The same file imported again (a download, a restore): keep what the user edited.
         db.books().upsert(
             BookEntity(
                 key = entry.key,
-                title = entry.title,
-                authors = entry.authors.joinToString(", "),
+                title = existing?.title ?: entry.title,
+                authors = existing?.authors ?: entry.authors.joinToString(", "),
                 coverPath = entry.coverUrl?.let { Uri.parse(it).path },
-                description = entry.description,
+                description = existing?.description ?: entry.description,
                 language = entry.language,
                 chapterCount = book.installments.size,
                 addedAt = existing?.addedAt ?: System.currentTimeMillis(),
                 lastReadAt = existing?.lastReadAt,
                 customCoverPath = existing?.customCoverPath,
+                status = existing?.status,
+                lastCheckedAt = existing?.lastCheckedAt,
+                chaptersFetchedAt = existing?.chaptersFetchedAt,
+                latestChapterAt = existing?.latestChapterAt,
             ),
         )
     }
 
-    private fun BookWithProgress.toModel(categoryIds: Set<Long> = emptySet()) = LibraryBook(
-        key = book.key,
-        title = book.title,
-        authors = book.authors.split(", ").filter { it.isNotBlank() },
-        coverPath = book.customCoverPath ?: book.coverPath,
-        originalCoverPath = book.coverPath,
-        hasCustomCover = book.customCoverPath != null,
-        description = book.description,
-        chapterCount = book.chapterCount,
-        addedAt = book.addedAt,
-        lastReadAt = book.lastReadAt,
-        progressChapter = progressChapter,
-        progressFraction = progressFraction,
-        readCount = readCount,
-        categoryIds = categoryIds,
-        nextUnread = nextUnread,
-    )
+    private fun BookWithProgress.toModel(categoryIds: Set<Long> = emptySet(), downloads: Map<String, Int> = emptyMap()): LibraryBook {
+        val source = WebKey.parse(book.key)?.first
+        return LibraryBook(
+            key = book.key,
+            title = book.title,
+            authors = book.authors.split(", ").filter { it.isNotBlank() },
+            coverPath = book.customCoverPath ?: book.coverPath,
+            originalCoverPath = book.coverPath,
+            hasCustomCover = book.customCoverPath != null,
+            description = book.description,
+            chapterCount = book.chapterCount,
+            addedAt = book.addedAt,
+            lastReadAt = book.lastReadAt,
+            progressChapter = progressChapter,
+            progressFraction = progressFraction,
+            readCount = readCount,
+            categoryIds = categoryIds,
+            nextUnread = nextUnread,
+            sourceId = source,
+            sourceName = source?.let { web?.sourceName(book.key) ?: it },
+            status = book.status?.let { s -> EntryStatus.entries.firstOrNull { it.name == s } } ?: EntryStatus.UNKNOWN,
+            language = book.language,
+            bookmarkCount = bookmarkCount,
+            downloadedCount = if (source == null) book.chapterCount else downloads[book.key] ?: 0,
+            lastCheckedAt = book.lastCheckedAt,
+            chaptersFetchedAt = book.chaptersFetchedAt ?: book.addedAt,
+            latestChapterAt = book.latestChapterAt,
+        )
+    }
 
     private companion object {
         const val MAX_OPEN_BOOKS = 3
         const val MAX_CHAPTERS = 8
+
+        /** Between novels when checking the library for new chapters, to go easy on the sites. */
+        const val UPDATE_PAUSE_MS = 500L
 
         /** A search stops after this many results. */
         const val SEARCH_LIMIT = 500

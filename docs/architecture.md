@@ -29,19 +29,20 @@ SYlph/
 ├── app                         Shell: splash, Navigation 3 (Home tabs → Details → Reader), mini player, manual DI
 │
 ├── core/
-│   ├── model          [JVM]    MediaKind, Entry, Installment, InstallmentContent, ReadingPlaybackState
+│   ├── model          [JVM]    MediaKind, Entry, Installment, InstallmentContent, Book, ReadingPlaybackState
 │   ├── designsystem   [Compose] SylphTheme + 11 AppThemes, SylphLogo, icons, BookCover
 │   ├── database                Room: books, progress (chapter/block/char), history (book × chapter)
-│   └── data                    LibraryRepository (import, open/cache, progress, history), ListeningSession
+│   └── data                    LibraryRepository (import, open/cache, progress, history), WebLibrary, ListeningSession
 │
 ├── feature/
 │   ├── library        [Compose] Library grid, History, Book details (chapter seek bar, go to chapter #)
 │   ├── reader         [Compose] Paginated reader, sentence + word highlight, reader settings
-│   └── browse         [Compose] Browse tab: OPDS catalogues, search, book page, downloads into the library
+│   └── browse         [Compose] Browse tab: OPDS catalogues, web novel sources, Extensions, novel page, web page
 │
 ├── source/
 │   ├── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
-│   └── opds           [JVM]    OPDS 1.x parser + OkHttp client: feeds, OpenSearch, sign-in errors, downloads
+│   ├── opds           [JVM]    OPDS 1.x parser + OkHttp client: feeds, OpenSearch, Basic / Digest sign-in, downloads
+│   └── lnreader       [JVM]    LNReader plugin host: repositories, install / update, QuickJS runtime, plugin settings
 │
 ├── reader/
 │   └── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
@@ -50,7 +51,9 @@ SYlph/
 │   ├── api            [JVM]    TtsEngine (FileTtsEngine | RemoteTtsEngine), TtsVoice, Utterance
 │   └── android                 AndroidTtsEngine: android.speech.tts → WAV chunks
 │
-└── playback                    PlaybackService (Media3 session), SpeechFeeder, SpeechChunker, ListenHub/Controller
+├── playback                    PlaybackService (Media3 session), SpeechFeeder, SpeechChunker, ListenHub/Controller
+│
+└── tools/lnreader-libs         npm bundle of the libraries plugins require (cheerio, dayjs …) → libs.js + NOTICE.txt
 ```
 
 Added as each phase needs them (create the module only when it gets real code):
@@ -58,8 +61,7 @@ Added as each phase needs them (create the module only when it gets real code):
 ```
 core/preferences     DataStore (replaces AppearanceStore / ReaderSettingsStore)
 reader/txt           Plain-text import → InstallmentContent.Text
-source/extension     Repositories, install / update, API-version + signature checks, trust  (Phase 4)
-source/js            QuickJS plugin host: LNReader plugins, later SkyStream plugins          (Phase 4)
+source/extension     Repositories, install / update, trust, generalised from source/lnreader  (Phase 5)
 reader/manga         Pager / webtoon reader for InstallmentContent.Pages                     (Phase 5)
 source/mihon         Compatibility layer for Mihon / Aniyomi extension APKs                  (Phase 5–6)
 player/video         Media3 video player for InstallmentContent.Streams, "open in" players  (Phase 6)
@@ -76,9 +78,12 @@ tts/windows          RemoteTtsEngine over the companion socket                  
 - Feature modules depend on `api` modules, never on each other or on implementations.
 - Only `:app` (later: a DI graph) knows concrete implementations.
 - `SOURCE_API_VERSION` gates extension loading; bump it on breaking contract changes.
-- One deliberate exception: `:feature:browse` uses `:source:opds` directly. OPDS catalogues
-  are navigated like folders, which the `Source` contracts don't model; when extensions
-  arrive (Phase 4) Browse gains a sources section built on `:source:api`.
+- Two deliberate exceptions: `:feature:browse` uses `:source:opds` and `:source:lnreader`
+  directly. OPDS catalogues are navigated like folders, and LNReader plugins come with their
+  own API (popular, search, filters, novel, chapter) that maps one to one onto the Browse
+  screens; the `Source` contracts model neither yet.
+- `:core:data` sees web novels only through its `OnlineNovels` interface; `:feature:browse`
+  implements it with the plugin host and `:app` wires the two together.
 
 ## Sources & extensions
 
@@ -90,6 +95,30 @@ combinations. Built-in providers and installed extensions both register through
 Extensions will be separately installed, versioned packages loaded behind an
 API-version and signature check — not arbitrary code downloaded into the main process.
 Respect each site's terms and copyright.
+
+### Web novels: LNReader plugins (0.4)
+
+- **Repositories and plugins.** The user adds repositories by the address of their
+  `plugins.min.json`; Sylph ships none. Installing downloads the plugin, loads it once to
+  check it is the plugin it claims to be, and keeps it in `files/lnreader/plugins/<id>/`
+  (`plugin.js`, `meta.json`, `storage.json`). An update is offered when a repository lists
+  a newer version.
+- **Runtime.** Each loaded plugin gets its own QuickJS context (the last three stay loaded)
+  with a memory and stack limit, and calls run one at a time. `runtime.js` gives plugins
+  what LNReader's app does through `require()`: `@libs/fetch`, `@libs/storage`,
+  `@libs/pluginError`, `@libs/filterInputs`, `@libs/novelStatus`, `@libs/aes`, `cheerio`,
+  `htmlparser2`, `dayjs` and more, built from `tools/lnreader-libs` into `libs.js`.
+- **Network.** Plugin requests go through the app's OkHttp client with the WebView's cookie
+  jar and the browser's user agent, so passing a site's bot check in Sylph's web page works
+  for the plugin too. A site that refuses (a bot check, HTTP 401 / 403 / 429 / 503) is
+  reported in words instead of an empty list.
+- **Settings.** A plugin's `pluginSettings` (switches, text, choices) are edited in the
+  source's menu and stored as LNReader stores them; the plugin is reloaded after a change.
+- **Library.** A web novel's key is `web:<pluginId>:<path>`. `WebLibrary` keeps its details,
+  chapter list and cover in `files/web/<sha1(key)>/` and fetched chapters in
+  `files/web-chapters/` (left out of backups and cloud backup: they can be fetched again).
+  A refresh keeps the known chapters in place and appends new ones. Reading or listening
+  loads the next two chapters ahead; downloads pause between chapters to go easy on sites.
 
 ## TTS
 

@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -37,15 +38,16 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -74,18 +76,22 @@ import com.msy.sylph.core.data.ChapterProgress
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
+import com.msy.sylph.core.data.WebLibrary
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.playback.ListenState
+import java.io.InputStream
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.InputStream
-import kotlin.math.roundToInt
 
 class BookDetailsViewModel(
     private val repo: LibraryRepository,
@@ -105,8 +111,36 @@ class BookDetailsViewModel(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** Why listening could not start, until shown. */
+    private val _listenError = MutableStateFlow<String?>(null)
+    val listenError: StateFlow<String?> = _listenError.asStateFlow()
+
+    fun listenErrorShown() {
+        _listenError.value = null
+    }
+
     private val _bookCategories = MutableStateFlow<Set<Long>>(emptySet())
     val bookCategories: StateFlow<Set<Long>> = _bookCategories.asStateFlow()
+
+    /** A novel from an online source: its chapters are fetched, and can be downloaded. */
+    val online: Boolean = repo.isOnline(bookKey)
+    val sourceName: String? = if (online) repo.onlineSourceName(bookKey) else null
+
+    private val _downloaded = MutableStateFlow<Set<Int>>(emptySet())
+    val downloaded: StateFlow<Set<Int>> = _downloaded.asStateFlow()
+    val downloading: StateFlow<WebLibrary.DownloadProgress?> =
+        repo.downloads.map { it[bookKey] }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _updating = MutableStateFlow(false)
+    val updating: StateFlow<Boolean> = _updating.asStateFlow()
+
+    /** A short message to show once (a toast). */
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    fun messageShown() {
+        _message.value = null
+    }
 
     init {
         viewModelScope.launch {
@@ -115,6 +149,86 @@ class BookDetailsViewModel(
                 .onFailure { _error.value = it.message ?: "Cannot open this book" }
         }
         viewModelScope.launch { _bookCategories.value = repo.categoriesOf(bookKey) }
+        if (online) {
+            // Chapters show as downloaded as they arrive.
+            viewModelScope.launch { downloading.collect { refreshDownloaded() } }
+            viewModelScope.launch {
+                repo.downloadResults.collect { (key, result) ->
+                    if (key != bookKey) return@collect
+                    _message.value = result.fold(
+                        { n -> if (n == 1) "Downloaded 1 chapter" else "Downloaded $n chapters" },
+                        { "Download stopped: ${it.message ?: "the source failed"}" },
+                    )
+                    refreshDownloaded()
+                }
+            }
+        }
+    }
+
+    /** Chapters read or listened to were fetched meanwhile. */
+    fun refreshDownloaded() {
+        if (!online) return
+        viewModelScope.launch { _downloaded.value = repo.downloadedChapters(bookKey) }
+    }
+
+    /** Reads the novel's page at its source again, for chapters published since. */
+    fun checkForNewChapters() {
+        if (!online || _updating.value) return
+        _updating.value = true
+        viewModelScope.launch {
+            repo.refreshOnline(bookKey)
+                .onSuccess { added ->
+                    repo.open(bookKey).onSuccess {
+                        _chapters.value = it.installments
+                        _error.value = null
+                    }
+                    _message.value = when (added) {
+                        0 -> "No new chapters"
+                        1 -> "1 new chapter"
+                        else -> "$added new chapters"
+                    }
+                }
+                .onFailure { _message.value = "Couldn't check for new chapters: ${it.message ?: "the source failed"}" }
+            _updating.value = false
+        }
+    }
+
+    fun download(chapters: Collection<Int>) {
+        val wanted = chapters.filter { it !in _downloaded.value }
+        if (wanted.isEmpty()) {
+            _message.value = "Already downloaded"
+            return
+        }
+        repo.downloadChapters(bookKey, wanted)
+    }
+
+    /** The next [count] chapters from where reading continues. */
+    fun downloadNext(count: Int) {
+        val size = _chapters.value?.size ?: return
+        val start = (book.value?.continueChapter ?: 0).coerceIn(0, size)
+        download((start until minOf(size, start + count)).toList())
+    }
+
+    fun downloadUnread() {
+        val size = _chapters.value?.size ?: return
+        val read = chapterProgress.value.filterValues { it.read }.keys
+        download((0 until size).filter { it !in read })
+    }
+
+    fun cancelDownload() = repo.cancelDownload(bookKey)
+
+    fun deleteDownloads() {
+        viewModelScope.launch {
+            repo.deleteDownloads(bookKey)
+            _downloaded.value = emptySet()
+            _message.value = "Downloaded chapters deleted"
+        }
+    }
+
+    fun webPage(open: (String) -> Unit) {
+        viewModelScope.launch {
+            repo.onlineWebUrl(bookKey).onSuccess(open).onFailure { _message.value = it.message ?: "This novel has no web page" }
+        }
     }
 
     /**
@@ -131,12 +245,15 @@ class BookDetailsViewModel(
                 val cp = repo.chapterProgress(bookKey, index)?.takeIf { !it.read }
                 session.play(bookKey, index, cp?.blockIndex ?: 0, cp?.charOffset ?: 0)
             }
-            result.onFailure { _error.value = it.message }
+            result.onFailure { _listenError.value = it.message ?: "Could not start listening" }
         }
     }
 
-    fun updateInfo(title: String, authors: List<String>, description: String) {
-        viewModelScope.launch { repo.updateInfo(bookKey, title, authors, description) }
+    fun updateInfo(title: String, authors: List<String>, description: String, status: EntryStatus?) {
+        viewModelScope.launch {
+            repo.updateInfo(bookKey, title, authors, description)
+            if (status != null) repo.setStatus(bookKey, status)
+        }
     }
 
     fun deleteBookmark(id: Long) {
@@ -186,6 +303,12 @@ fun BookDetailsScreen(
     onOpenAt: (chapterIndex: Int, blockIndex: Int, charOffset: Int) -> Unit = { c, _, _ -> onRead(c) },
     /** Pin a home-screen shortcut that listens to this book in the background (null = not offered). */
     onAddListenShortcut: ((LibraryBook) -> Unit)? = null,
+    /** Open an online novel's page at its site in Sylph's browser. */
+    onOpenWebPage: ((url: String, title: String) -> Unit)? = null,
+    /** Find this book (by its title) at another source and move to it (null = not offered). */
+    onMigrate: ((title: String) -> Unit)? = null,
+    /** Downloaded only (More): a web novel shows only its downloaded chapters. */
+    downloadedOnly: Boolean = false,
 ) {
     val vm: BookDetailsViewModel = viewModel(key = bookKey) { BookDetailsViewModel(repo, session, bookKey) }
     val book by vm.book.collectAsStateWithLifecycle()
@@ -193,6 +316,27 @@ fun BookDetailsScreen(
     val chapterProgress by vm.chapterProgress.collectAsStateWithLifecycle()
     val listen by vm.listen.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val listenError by vm.listenError.collectAsStateWithLifecycle()
+    val toastContext = LocalContext.current
+    LaunchedEffect(listenError) {
+        listenError?.let {
+            Toast.makeText(toastContext, it, Toast.LENGTH_LONG).show()
+            vm.listenErrorShown()
+        }
+    }
+    val downloaded by vm.downloaded.collectAsStateWithLifecycle()
+    val downloading by vm.downloading.collectAsStateWithLifecycle()
+    val updating by vm.updating.collectAsStateWithLifecycle()
+    val message by vm.message.collectAsStateWithLifecycle()
+    LaunchedEffect(message) {
+        message?.let {
+            Toast.makeText(toastContext, it, Toast.LENGTH_SHORT).show()
+            vm.messageShown()
+        }
+    }
+    // Back from reading or listening: chapters fetched meanwhile count as downloaded.
+    LaunchedEffect(Unit) { vm.refreshDownloaded() }
+    var confirmDeleteDownloads by remember { mutableStateOf(false) }
     val categories by vm.categories.collectAsStateWithLifecycle()
     val bookCategories by vm.bookCategories.collectAsStateWithLifecycle()
     val prefs by preferences.values.collectAsStateWithLifecycle()
@@ -228,7 +372,7 @@ fun BookDetailsScreen(
                             IconButton(onClick = { selection = emptySet() }) { Icon(SylphIcons.Close, contentDescription = "Cancel selection") }
                         },
                         actions = {
-                            val all = visibleChapters(list.orEmpty(), chapterProgress, bookmarks, prefs).toSet()
+                            val all = visibleChapters(list.orEmpty(), chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly).toSet()
                             IconButton(onClick = { selection = all }) { Icon(SylphIcons.SelectAll, contentDescription = "Select all") }
                             IconButton(onClick = { selection = all - selection }) {
                                 Icon(SylphIcons.InvertSelection, contentDescription = "Invert selection")
@@ -242,7 +386,17 @@ fun BookDetailsScreen(
                         navigationIcon = { IconButton(onClick = onBack) { Icon(SylphIcons.ArrowBack, contentDescription = "Back") } },
                         actions = {
                             if (b != null) {
-                                val filtered = prefs.chapterFilterUnread != TriState.OFF || prefs.chapterFilterBookmarked != TriState.OFF
+                                if (vm.online) {
+                                    if (updating) {
+                                        CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        IconButton(onClick = vm::checkForNewChapters) {
+                                            Icon(SylphIcons.Refresh, contentDescription = "Check for new chapters")
+                                        }
+                                    }
+                                }
+                                val filtered = prefs.chapterFilterUnread != TriState.OFF || prefs.chapterFilterBookmarked != TriState.OFF ||
+                                    (vm.online && (downloadedOnly || prefs.chapterFilterDownloaded != TriState.OFF))
                                 IconButton(onClick = { showOptions = true }) {
                                     Icon(
                                         SylphIcons.Filter,
@@ -253,6 +407,54 @@ fun BookDetailsScreen(
                                 var open by remember { mutableStateOf(false) }
                                 IconButton(onClick = { open = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
                                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                                    if (vm.online) {
+                                        DropdownMenuItem(
+                                            text = { Text("Download the next 10 chapters") },
+                                            leadingIcon = { Icon(SylphIcons.Download, contentDescription = null) },
+                                            onClick = {
+                                                open = false
+                                                vm.downloadNext(10)
+                                            },
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Download unread chapters") },
+                                            leadingIcon = { Icon(SylphIcons.Download, contentDescription = null) },
+                                            onClick = {
+                                                open = false
+                                                vm.downloadUnread()
+                                            },
+                                        )
+                                        if (downloaded.isNotEmpty()) {
+                                            DropdownMenuItem(
+                                                text = { Text("Delete downloaded chapters") },
+                                                leadingIcon = { Icon(SylphIcons.Delete, contentDescription = null) },
+                                                onClick = {
+                                                    open = false
+                                                    confirmDeleteDownloads = true
+                                                },
+                                            )
+                                        }
+                                        if (onOpenWebPage != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Open the web page") },
+                                                leadingIcon = { Icon(SylphIcons.Public, contentDescription = null) },
+                                                onClick = {
+                                                    open = false
+                                                    vm.webPage { url -> onOpenWebPage(url, b.title) }
+                                                },
+                                            )
+                                        }
+                                    }
+                                    if (onMigrate != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Migrate") },
+                                            leadingIcon = { Icon(SylphIcons.SwapHoriz, contentDescription = null) },
+                                            onClick = {
+                                                open = false
+                                                onMigrate(b.title)
+                                            },
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Edit info") },
                                         leadingIcon = { Icon(SylphIcons.Edit, contentDescription = null) },
@@ -310,7 +512,7 @@ fun BookDetailsScreen(
                 }
 
                 val resumeChapter = b.continueChapter
-                val visible = visibleChapters(list, chapterProgress, bookmarks, prefs)
+                val visible = visibleChapters(list, chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly)
                 val bookmarked = bookmarks.map { it.chapterIndex }.toSet()
                 val listeningHere = listen.entry?.key == bookKey && listen.isListening
                 val headerItems = 2 // header + "n chapters" line
@@ -324,6 +526,14 @@ fun BookDetailsScreen(
                         item(key = "header") {
                             Header(
                                 book = b,
+                                source = if (vm.online) {
+                                    listOfNotNull(
+                                        vm.sourceName ?: "Source not installed",
+                                        downloaded.size.takeIf { it > 0 }?.let { "$it downloaded" },
+                                    ).joinToString(" · ")
+                                } else {
+                                    null
+                                },
                                 backdrop = prefs.coverBackdrop,
                                 listening = listeningHere,
                                 onCover = { showCover = true },
@@ -332,11 +542,14 @@ fun BookDetailsScreen(
                             )
                         }
                         item(key = "count") {
-                            Text(
-                                if (visible.size == list.size) "${list.size} chapters" else "${visible.size} of ${list.size} chapters",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-                            )
+                            Column {
+                                Text(
+                                    if (visible.size == list.size) "${list.size} chapters" else "${visible.size} of ${list.size} chapters",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+                                )
+                                downloading?.let { d -> DownloadProgressRow(d.done, d.total, onCancel = vm::cancelDownload) }
+                            }
                         }
                         items(visible, key = { list[it].key }) { index ->
                             val chapter = list[index]
@@ -347,6 +560,7 @@ fun BookDetailsScreen(
                                 progress = chapterProgress[index],
                                 showNumber = prefs.showChapterNumbers,
                                 bookmarked = index in bookmarked,
+                                downloaded = index in downloaded,
                                 selected = selected,
                                 resume = index == resumeChapter,
                                 listening = listeningHere && listen.installmentIndex == index,
@@ -409,6 +623,12 @@ fun BookDetailsScreen(
                             vm.listen(selection.min())
                             selection = emptySet()
                         }
+                        if (vm.online) {
+                            BarAction(SylphIcons.Download, "Download") {
+                                vm.download(selection)
+                                selection = emptySet()
+                            }
+                        }
                     }
                 }
             }
@@ -427,7 +647,7 @@ fun BookDetailsScreen(
         )
     }
     if (showOptions) {
-        ChapterOptionsSheet(prefs, onChange = preferences::update, onDismiss = { showOptions = false })
+        ChapterOptionsSheet(prefs, onChange = preferences::update, onDismiss = { showOptions = false }, online = vm.online, downloadedOnly = downloadedOnly)
     }
     if (showBookmarks) {
         BookmarksSheet(
@@ -444,11 +664,25 @@ fun BookDetailsScreen(
     if (showEditInfo && b != null) {
         EditInfoDialog(
             book = b,
-            onSave = { title, authors, description ->
-                vm.updateInfo(title, authors, description)
+            onSave = { title, authors, description, status ->
+                vm.updateInfo(title, authors, description, status)
                 showEditInfo = false
             },
             onDismiss = { showEditInfo = false },
+        )
+    }
+    if (confirmDeleteDownloads) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteDownloads = false },
+            title = { Text("Delete downloaded chapters?") },
+            text = { Text("${downloaded.size} chapters will be fetched from the source again when you read or listen to them. Your progress stays.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteDownloads = false
+                    vm.deleteDownloads()
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteDownloads = false }) { Text("Cancel") } },
         )
     }
     if (showCategories) {
@@ -482,6 +716,8 @@ private fun MenuCheck(label: String, checked: Boolean, onClick: () -> Unit) {
 @Composable
 private fun Header(
     book: LibraryBook,
+    /** Where an online novel comes from (null for EPUBs). */
+    source: String?,
     backdrop: Boolean,
     listening: Boolean,
     onCover: () -> Unit,
@@ -527,6 +763,12 @@ private fun Header(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (source != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(SylphIcons.Public, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                            Text(source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     Text(progressLabel(book), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (book.started) {
@@ -577,6 +819,8 @@ private fun ChapterRow(
     progress: ChapterProgress?,
     showNumber: Boolean,
     bookmarked: Boolean,
+    /** An online novel's chapter that is on the device. */
+    downloaded: Boolean,
     selected: Boolean,
     resume: Boolean,
     listening: Boolean,
@@ -634,10 +878,19 @@ private fun ChapterRow(
             }
             else -> null
         },
-        trailingContent = if (selected) {
-            { Icon(SylphIcons.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary) }
-        } else {
-            null
+        trailingContent = when {
+            selected -> { { Icon(SylphIcons.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary) } }
+            downloaded -> {
+                {
+                    Icon(
+                        SylphIcons.DownloadDone,
+                        contentDescription = "Downloaded",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            else -> null
         },
         colors = if (selected) {
             ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
@@ -650,16 +903,46 @@ private fun ChapterRow(
     )
 }
 
-/** Chapter indices to show, after the filters and in the chosen order. */
+/** "Downloading 3 of 10" with a bar, and a way to stop. */
+@Composable
+private fun DownloadProgressRow(done: Int, total: Int, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "Downloading ${minOf(done + 1, total)} of $total",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            LinearProgressIndicator(
+                progress = { if (total == 0) 0f else done / total.toFloat() },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        IconButton(onClick = onCancel) { Icon(SylphIcons.Close, contentDescription = "Stop downloading") }
+    }
+}
+
+/**
+ * Chapter indices to show, after the filters and in the chosen order. [downloaded] is a web
+ * novel's downloaded chapters (null for an EPUB, all on the device).
+ */
 private fun visibleChapters(
     chapters: List<Installment>,
     progress: Map<Int, ChapterProgress>,
     bookmarks: List<Bookmark>,
     prefs: LibraryPrefs,
+    downloaded: Set<Int>?,
+    downloadedOnly: Boolean,
 ): List<Int> {
     val marked = bookmarks.map { it.chapterIndex }.toSet()
+    val onDevice = when {
+        downloaded == null -> TriState.OFF
+        downloadedOnly -> TriState.INCLUDE
+        else -> prefs.chapterFilterDownloaded
+    }
     val shown = chapters.indices.filter { i ->
-        prefs.chapterFilterUnread.accepts(progress[i]?.read != true) && prefs.chapterFilterBookmarked.accepts(i in marked)
+        prefs.chapterFilterUnread.accepts(progress[i]?.read != true) && prefs.chapterFilterBookmarked.accepts(i in marked) &&
+            onDevice.accepts(downloaded?.contains(i) ?: true)
     }
     return if (prefs.chapterSortDescending) shown.reversed() else shown
 }

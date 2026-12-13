@@ -66,6 +66,8 @@ data class SearchUi(
 @Composable
 internal fun SearchSheet(
     search: SearchUi,
+    /** An online novel: only the chapters on the device can be searched. */
+    downloadedOnly: Boolean = false,
     onQuery: (String) -> Unit,
     onOpen: (SearchHit) -> Unit,
     onListen: (SearchHit) -> Unit,
@@ -101,9 +103,13 @@ internal fun SearchSheet(
         LaunchedEffect(Unit) { if (search.hits.isEmpty()) focus.requestFocus() }
 
         val status = when {
-            text.trim().length < MIN_SEARCH -> if (text.isBlank()) "Finds words in every chapter" else "Type at least $MIN_SEARCH letters"
+            text.trim().length < MIN_SEARCH -> when {
+                text.isNotBlank() -> "Type at least $MIN_SEARCH letters"
+                downloadedOnly -> "Finds words in the downloaded chapters"
+                else -> "Finds words in every chapter"
+            }
             search.searching -> "Searching chapter ${search.searched + 1} of ${search.total} · ${results(search.hits.size)}"
-            search.hits.isEmpty() -> "Nothing found"
+            search.hits.isEmpty() -> if (downloadedOnly) "Nothing found in the downloaded chapters" else "Nothing found"
             search.limited -> "The first ${search.hits.size} results"
             else -> results(search.hits.size)
         }

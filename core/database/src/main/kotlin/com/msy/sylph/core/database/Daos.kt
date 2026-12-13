@@ -14,6 +14,7 @@ interface BookDao {
         """
         SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction,
             (SELECT COUNT(*) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1) AS readCount,
+            (SELECT COUNT(*) FROM bookmarks bm WHERE bm.bookKey = b.`key`) AS bookmarkCount,
             CASE WHEN EXISTS (SELECT 1 FROM chapter_progress z WHERE z.bookKey = b.`key` AND z.read = 1 AND z.chapterIndex = 0)
                 THEN (SELECT MIN(c.chapterIndex + 1) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1
                     AND NOT EXISTS (SELECT 1 FROM chapter_progress d WHERE d.bookKey = b.`key` AND d.read = 1 AND d.chapterIndex = c.chapterIndex + 1))
@@ -28,6 +29,7 @@ interface BookDao {
         """
         SELECT b.*, p.chapterIndex AS progressChapter, p.chapterFraction AS progressFraction,
             (SELECT COUNT(*) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1) AS readCount,
+            (SELECT COUNT(*) FROM bookmarks bm WHERE bm.bookKey = b.`key`) AS bookmarkCount,
             CASE WHEN EXISTS (SELECT 1 FROM chapter_progress z WHERE z.bookKey = b.`key` AND z.read = 1 AND z.chapterIndex = 0)
                 THEN (SELECT MIN(c.chapterIndex + 1) FROM chapter_progress c WHERE c.bookKey = b.`key` AND c.read = 1
                     AND NOT EXISTS (SELECT 1 FROM chapter_progress d WHERE d.bookKey = b.`key` AND d.read = 1 AND d.chapterIndex = c.chapterIndex + 1))
@@ -61,6 +63,12 @@ interface BookDao {
 
     @Query("UPDATE books SET customCoverPath = :path WHERE `key` = :key")
     suspend fun setCustomCover(key: String, path: String?)
+
+    @Query("UPDATE books SET status = :status WHERE `key` = :key")
+    suspend fun setStatus(key: String, status: String?)
+
+    @Query("UPDATE books SET addedAt = :addedAt, lastReadAt = :lastReadAt WHERE `key` = :key")
+    suspend fun setDates(key: String, addedAt: Long, lastReadAt: Long?)
 
     @Query("SELECT COUNT(*) FROM books")
     fun observeCount(): Flow<Int>
@@ -124,6 +132,9 @@ interface HistoryDao {
     @Query("SELECT chapterIndex FROM history WHERE bookKey = :bookKey")
     fun observeVisitedChapters(bookKey: String): Flow<List<Int>>
 
+    @Query("SELECT * FROM history WHERE bookKey = :bookKey")
+    suspend fun all(bookKey: String): List<HistoryEntity>
+
     @Upsert
     suspend fun upsert(entry: HistoryEntity)
 
@@ -141,6 +152,9 @@ interface ChapterProgressDao {
 
     @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey AND chapterIndex = :chapterIndex")
     suspend fun get(bookKey: String, chapterIndex: Int): ChapterProgressEntity?
+
+    @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey")
+    suspend fun all(bookKey: String): List<ChapterProgressEntity>
 
     @Upsert
     suspend fun upsert(progress: ChapterProgressEntity)
@@ -184,6 +198,9 @@ interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE bookKey = :bookKey ORDER BY chapterIndex, blockIndex, charOffset")
     fun observe(bookKey: String): Flow<List<BookmarkEntity>>
 
+    @Query("SELECT * FROM bookmarks WHERE bookKey = :bookKey ORDER BY chapterIndex, blockIndex, charOffset")
+    suspend fun all(bookKey: String): List<BookmarkEntity>
+
     @Insert
     suspend fun insert(bookmark: BookmarkEntity): Long
 
@@ -198,6 +215,9 @@ interface BookmarkDao {
 interface TimeSpentDao {
     @Query("SELECT * FROM time_spent WHERE bookKey = :bookKey AND mode = :mode")
     suspend fun get(bookKey: String, mode: String): TimeSpentEntity?
+
+    @Query("SELECT * FROM time_spent WHERE bookKey = :bookKey")
+    suspend fun all(bookKey: String): List<TimeSpentEntity>
 
     @Upsert
     suspend fun upsert(row: TimeSpentEntity)

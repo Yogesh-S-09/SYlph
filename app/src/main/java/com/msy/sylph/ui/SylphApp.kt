@@ -2,16 +2,22 @@ package com.msy.sylph.ui
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -21,16 +27,20 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,21 +48,23 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.msy.sylph.OpenBook
 import com.msy.sylph.SylphApplication
 import com.msy.sylph.about.AboutScreen
 import com.msy.sylph.about.LicensesScreen
 import com.msy.sylph.about.PrivacyPolicyScreen
-import com.msy.sylph.ui.more.DataScreen
-import com.msy.sylph.ui.more.MoreScreen
-import com.msy.sylph.ui.more.StatisticsScreen
-import com.msy.sylph.ui.more.StorageOnboarding
-import com.msy.sylph.ui.more.SubScreen
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.model.playback.PlaybackStatus
 import com.msy.sylph.feature.browse.BrowseScreen
 import com.msy.sylph.feature.browse.FeedScreen
+import com.msy.sylph.feature.browse.GlobalSearchScreen
+import com.msy.sylph.feature.browse.MigrateSourceScreen
 import com.msy.sylph.feature.browse.PublicationScreen
+import com.msy.sylph.feature.browse.SourcePreferences
+import com.msy.sylph.feature.browse.WebNovelScreen
+import com.msy.sylph.feature.browse.WebPageScreen
+import com.msy.sylph.feature.browse.WebSourceScreen
 import com.msy.sylph.feature.library.BookDetailsScreen
 import com.msy.sylph.feature.library.CategoriesScreen
 import com.msy.sylph.feature.library.HistoryScreen
@@ -61,11 +73,19 @@ import com.msy.sylph.feature.reader.BackgroundListeningPrompt
 import com.msy.sylph.feature.reader.ReaderScreen
 import com.msy.sylph.feature.reader.SpeechSettingsScreen
 import com.msy.sylph.playback.ListenState
-import com.msy.sylph.source.opds.OpdsEntry
 import com.msy.sylph.settings.Appearance
 import com.msy.sylph.settings.AppearanceStore
 import com.msy.sylph.shortcut.ListenShortcuts
+import com.msy.sylph.source.opds.OpdsEntry
+import com.msy.sylph.ui.more.DataScreen
+import com.msy.sylph.ui.more.MoreScreen
+import com.msy.sylph.ui.more.StatisticsScreen
+import com.msy.sylph.ui.more.StorageOnboarding
+import com.msy.sylph.ui.more.SubScreen
 import com.msy.sylph.ui.settings.AppearanceScreen
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
 
 /** Navigation destinations. */
 private data object Home
@@ -93,6 +113,95 @@ private data class CataloguePublication(val catalogueId: String, val editions: L
     override fun toString() = "CataloguePublication($nonce)"
 }
 
+/** A web novel source's lists, starting on the latest updates or the popular novels. */
+private data class WebSource(val sourceId: String, val latest: Boolean = false)
+
+/** Search all sources; with [migrateFrom], to pick where that library book continues. */
+private data class GlobalSearch(val query: String, val migrateFrom: String? = null, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "GlobalSearch($nonce)"
+}
+
+/** Browse › Migrate › a source (null: the EPUB files). */
+private data class MigrateSource(val sourceId: String?)
+
+/** A novel at a source, before it is in the library. */
+private data class WebNovel(val sourceId: String, val path: String, val name: String, val cover: String?, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "WebNovel($nonce)"
+}
+
+/** A site in Sylph's own browser (bot checks, sign-in). */
+private data class WebPage(val url: String, val title: String, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "WebPage($nonce)"
+}
+
+/**
+ * Keeps the screens on the back stack when Android recreates the app (after it was stopped
+ * in the background, or a configuration change the activity doesn't handle itself). A book
+ * page of a catalogue can't be rebuilt without its feed and is left out: Back is its feed.
+ */
+private val BackStackSaver = listSaver<SnapshotStateList<Any>, String>(
+    save = { stack -> stack.mapNotNull(::encodeRoute) },
+    restore = { saved ->
+        mutableStateListOf<Any>().apply {
+            saved.mapNotNullTo(this, ::decodeRoute)
+            if (firstOrNull() != Home) add(0, Home)
+        }
+    },
+)
+
+private val SimpleRoutes: Map<String, Any> = mapOf(
+    "home" to Home, "appearance" to AppearanceRoute, "categories" to CategoriesRoute, "speech" to SpeechRoute,
+    "statistics" to StatisticsRoute, "data" to DataRoute, "about" to AboutRoute, "licenses" to LicensesRoute,
+    "privacy" to PrivacyRoute,
+)
+
+private fun encodeRoute(route: Any): String? {
+    SimpleRoutes.entries.firstOrNull { it.value == route }?.let { return JSONObject().put("r", it.key).toString() }
+    val o = when (route) {
+        is Details -> JSONObject().put("r", "details").put("key", route.bookKey)
+        is Reader -> JSONObject().put("r", "reader").put("key", route.bookKey)
+            .apply {
+                route.chapter?.let { put("chapter", it) }
+                route.block?.let { put("block", it) }
+                route.char?.let { put("char", it) }
+            }
+        is CatalogueFeed -> JSONObject().put("r", "feed").put("catalogue", route.catalogueId)
+            .put("url", route.url).put("title", route.title).put("nonce", route.nonce)
+        is WebSource -> JSONObject().put("r", "source").put("id", route.sourceId).put("latest", route.latest)
+        is GlobalSearch -> JSONObject().put("r", "search").put("q", route.query).put("nonce", route.nonce)
+            .apply { route.migrateFrom?.let { put("from", it) } }
+        is MigrateSource -> JSONObject().put("r", "migrate").apply { route.sourceId?.let { put("id", it) } }
+        is WebNovel -> JSONObject().put("r", "novel").put("source", route.sourceId).put("path", route.path)
+            .put("name", route.name).put("nonce", route.nonce)
+            // Inline (data:) covers can be large; the page shows the novel's own once it loads.
+            .apply { route.cover?.takeIf { it.length < 2048 }?.let { put("cover", it) } }
+        is WebPage -> JSONObject().put("r", "web").put("url", route.url).put("title", route.title).put("nonce", route.nonce)
+        else -> return null
+    }
+    return o.toString()
+}
+
+private fun decodeRoute(saved: String): Any? = runCatching {
+    val o = JSONObject(saved)
+    val r = o.getString("r")
+    SimpleRoutes[r] ?: when (r) {
+        "details" -> Details(o.getString("key"))
+        "reader" -> Reader(
+            o.getString("key"),
+            o.optInt("chapter", -1).takeIf { o.has("chapter") },
+            o.optInt("block", -1).takeIf { o.has("block") },
+            o.optInt("char", -1).takeIf { o.has("char") },
+        )
+        "feed" -> CatalogueFeed(o.getString("catalogue"), o.getString("url"), o.getString("title"), o.getLong("nonce"))
+        "source" -> WebSource(o.getString("id"), o.optBoolean("latest"))
+        "search" -> GlobalSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
+        "migrate" -> MigrateSource(o.optString("id").ifEmpty { null })
+        "novel" -> WebNovel(o.getString("source"), o.getString("path"), o.getString("name"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
+        "web" -> WebPage(o.getString("url"), o.getString("title"), o.getLong("nonce"))
+        else -> null
+    }
+}.getOrNull()
+
 private enum class Tab(val label: String, val icon: ImageVector) {
     LIBRARY("Library", SylphIcons.Library),
     HISTORY("History", SylphIcons.History),
@@ -106,12 +215,17 @@ fun SylphApp(
     appearance: Appearance,
     store: AppearanceStore,
     onReplaySplash: () -> Unit,
+    openRequest: StateFlow<OpenBook?> = MutableStateFlow(null),
+    onOpenHandled: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val app = context.applicationContext as SylphApplication
-    val backStack = remember { mutableStateListOf<Any>(Home) }
+    val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Any>(Home) }
     val push: (Any) -> Unit = { backStack.add(it) }
     val storage by app.storageSettings.state.collectAsStateWithLifecycle()
+    val sources by app.webNovels.extensions.installed.collectAsStateWithLifecycle()
+    val downloadedOnly by app.modes.downloadedOnly.collectAsStateWithLifecycle()
+    val incognito by app.modes.incognito.collectAsStateWithLifecycle()
 
     // First start: ask for a storage folder (or a backup to restore), like Mihon.
     if (!storage.onboarded) {
@@ -119,7 +233,27 @@ fun SylphApp(
         return
     }
 
+    // A book opened from another app ("Open with", "Share"): shown on top of the library.
+    val opening by openRequest.collectAsStateWithLifecycle()
+    LaunchedEffect(opening) {
+        val open = opening ?: return@LaunchedEffect
+        while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+        backStack.add(if (open.read) Reader(open.key, null) else Details(open.key))
+        onOpenHandled()
+    }
+
+    // Like Mihon: what's on shows above every page but the reader.
+    val banners = (downloadedOnly || incognito) && backStack.lastOrNull() !is Reader
+    Column(Modifier.fillMaxSize()) {
+    if (banners) {
+        Column(Modifier.fillMaxWidth().background(if (downloadedOnly) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)) {
+            Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+            if (downloadedOnly) ModeBanner("Downloaded only", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
+            if (incognito) ModeBanner("Incognito mode", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+        }
+    }
     NavDisplay(
+        modifier = Modifier.weight(1f).then(if (banners) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         backStack = backStack,
         onBack = { backStack.removeLastOrNull() },
         entryDecorators = listOf(
@@ -144,6 +278,13 @@ fun SylphApp(
                             Toast.makeText(context, "Your launcher doesn't support shortcuts", Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onOpenWebPage = { url, title -> push(WebPage(url, title)) },
+                    onMigrate = if (sources.isNotEmpty()) {
+                        { title -> push(GlobalSearch(title, migrateFrom = key.bookKey)) }
+                    } else {
+                        null
+                    },
+                    downloadedOnly = downloadedOnly,
                 )
             }
             entry<Reader> { key ->
@@ -204,15 +345,83 @@ fun SylphApp(
                     onOpenBook = { push(Details(it)) },
                 )
             }
+            entry<WebSource> { key ->
+                WebSourceScreen(
+                    web = app.webNovels,
+                    sourceId = key.sourceId,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenNovel = { novel -> push(WebNovel(key.sourceId, novel.path, novel.name, novel.cover)) },
+                    onOpenSite = { url, title -> push(WebPage(url, title)) },
+                    latest = key.latest,
+                )
+            }
+            entry<GlobalSearch> { key ->
+                GlobalSearchScreen(
+                    web = app.webNovels,
+                    prefs = app.sourcePrefs,
+                    initialQuery = key.query,
+                    migrateFrom = key.migrateFrom,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenNovel = { source, novel -> push(WebNovel(source, novel.path, novel.name, novel.cover)) },
+                    onOpenSource = { source ->
+                        app.sourcePrefs.used(SourcePreferences.web(source))
+                        push(WebSource(source))
+                    },
+                    onMigrated = { done ->
+                        backStack.remove(key)
+                        // The old book's pages go if it was removed; its details become the new book's.
+                        val old = backStack.indexOfLast { it is Details && it.bookKey == done.from }
+                        if (old >= 0) backStack[old] = Details(done.to)
+                        if (done.replaced) backStack.removeAll { (it is Details && it.bookKey == done.from) || (it is Reader && it.bookKey == done.from) }
+                        Toast.makeText(
+                            context,
+                            if (done.replaced) "Migrated to “${done.title}”" else "Copied to “${done.title}”",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                )
+            }
+            entry<MigrateSource> { key ->
+                MigrateSourceScreen(
+                    web = app.webNovels,
+                    sourceId = key.sourceId,
+                    onBack = { backStack.removeLastOrNull() },
+                    onMigrate = { book -> push(GlobalSearch(book.title, migrateFrom = book.key)) },
+                )
+            }
+            entry<WebNovel> { key ->
+                WebNovelScreen(
+                    web = app.webNovels,
+                    sourceId = key.sourceId,
+                    path = key.path,
+                    name = key.name,
+                    cover = key.cover,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenBook = { push(Details(it)) },
+                    onOpenSite = { url, title -> push(WebPage(url, title)) },
+                )
+            }
+            entry<WebPage> { key ->
+                WebPageScreen(key.url, key.title, app.webUserAgent, onBack = { backStack.removeLastOrNull() })
+            }
             entry<PrivacyRoute> {
                 SubScreen("Privacy policy", onBack = { backStack.removeLastOrNull() }) { PrivacyPolicyScreen() }
             }
         },
     )
 
+    }
+
     // The first time speech plays while battery optimisation still applies, ask to be left out.
     val listen by app.listening.state.collectAsStateWithLifecycle()
     BackgroundListeningPrompt(playing = listen.status == PlaybackStatus.PLAYING)
+
+    // Speech that stops with an error (no speech engine, the engine failed) says why, wherever
+    // the user is; the mini player and the reader's controls just disappear otherwise.
+    val speechError = listen.error
+    LaunchedEffect(speechError) {
+        if (speechError != null) Toast.makeText(context, "Speech stopped: $speechError", Toast.LENGTH_LONG).show()
+    }
 }
 
 @Composable
@@ -252,12 +461,22 @@ private fun HomeScreen(
                 Tab.LIBRARY -> LibraryScreen(
                     repo = app.library,
                     preferences = app.libraryPrefs,
+                    modes = app.modes,
                     onOpenBook = { push(Details(it)) },
                     onContinue = { push(Reader(it, null)) },
                 )
                 Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) })
-                Tab.BROWSE -> BrowseScreen(app.browse, onOpen = { c -> push(CatalogueFeed(c.id, c.url, c.title)) })
+                Tab.BROWSE -> BrowseScreen(
+                    app.browse,
+                    app.webNovels,
+                    app.sourcePrefs,
+                    onOpen = { c -> push(CatalogueFeed(c.id, c.url, c.title)) },
+                    onOpenSource = { id, latest -> push(WebSource(id, latest)) },
+                    onGlobalSearch = { push(GlobalSearch("")) },
+                    onMigrateSource = { push(MigrateSource(it)) },
+                )
                 Tab.MORE -> MoreScreen(
+                    modes = app.modes,
                     onAppearance = { push(AppearanceRoute) },
                     onCategories = { push(CategoriesRoute) },
                     onSpeech = { push(SpeechRoute) },
@@ -268,6 +487,17 @@ private fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun ModeBanner(text: String, color: Color, onColor: Color) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = onColor,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().background(color).padding(vertical = 3.dp),
+    )
 }
 
 @Composable

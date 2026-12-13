@@ -42,3 +42,6 @@ dist/
 # Local build helper
 build-apk.bat
 dist.zip
+
+# npm (tools/lnreader-libs builds source/lnreader/src/main/resources/lnreader/libs.js)
+node_modules/

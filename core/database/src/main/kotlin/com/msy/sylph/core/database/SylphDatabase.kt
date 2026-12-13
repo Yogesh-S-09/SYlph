@@ -11,12 +11,13 @@ import androidx.room.RoomDatabase
         BookEntity::class, ProgressEntity::class, HistoryEntity::class, ChapterProgressEntity::class,
         CategoryEntity::class, BookCategoryEntity::class, TimeSpentEntity::class, BookmarkEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2), // + chapter_progress
         AutoMigration(from = 2, to = 3), // + categories, custom covers, time spent
         AutoMigration(from = 3, to = 4), // + bookmarks
+        AutoMigration(from = 4, to = 5), // + status and dates for the library's filters and sorting
     ],
 )
 abstract class SylphDatabase : RoomDatabase() {

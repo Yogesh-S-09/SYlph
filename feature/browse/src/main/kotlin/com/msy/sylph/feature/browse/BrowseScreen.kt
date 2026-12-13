@@ -7,17 +7,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -31,7 +24,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,81 +38,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** The Browse tab: the OPDS catalogues, with add, edit and remove. */
 @Composable
-fun BrowseScreen(browse: Browse, onOpen: (Catalogue) -> Unit) {
-    val store = browse.catalogues
-    val catalogues by store.catalogues.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<Catalogue?>(null) }
-    var removing by remember { mutableStateOf<Catalogue?>(null) }
-    val addNew = { editing = Catalogue(id = store.newId(), title = "", url = "") }
-
-    Column(Modifier.fillMaxSize()) {
-        TopAppBar(
-            title = { Text("Browse") },
-            // The home Scaffold already pads for the status bar and cutout.
-            windowInsets = WindowInsets(0),
-            actions = { IconButton(onClick = addNew) { Icon(SylphIcons.Add, contentDescription = "Add catalogue") } },
-        )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-            item { SectionTitle("Catalogues") }
-            items(catalogues, key = { it.id }) { c ->
-                CatalogueRow(c, onClick = { onOpen(c) }, onEdit = { editing = c }, onRemove = { removing = c })
-            }
-            item {
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = addNew).padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(SylphIcons.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(24.dp))
-                    Text("Add a catalogue", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            if (store.missingPresets) {
-                item {
-                    TextButton(onClick = store::restorePresets, modifier = Modifier.padding(horizontal = 8.dp)) {
-                        Text("Add Project Gutenberg again")
-                    }
-                }
-            }
-            item { AboutCatalogues() }
-        }
-    }
-
-    editing?.let { c ->
-        CatalogueDialog(
-            initial = c,
-            isNew = catalogues.none { it.id == c.id },
-            onDismiss = { editing = null },
-            onSave = {
-                store.save(it)
-                editing = null
-            },
-        )
-    }
-    removing?.let { c ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text("Remove ${c.title}?") },
-            text = { Text("Books you downloaded from it stay in your library.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    store.remove(c.id)
-                    removing = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
-    }
-}
-
-@Composable
-private fun CatalogueRow(c: Catalogue, onClick: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
+internal fun CatalogueRow(c: Catalogue, pinned: Boolean, onClick: () -> Unit, onPin: () -> Unit, onEdit: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
@@ -146,6 +68,7 @@ private fun CatalogueRow(c: Catalogue, onClick: () -> Unit, onEdit: () -> Unit, 
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        PinButton(pinned, c.title, onPin)
         Box {
             IconButton(onClick = { menu = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More for ${c.title}") }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -171,7 +94,7 @@ private fun CatalogueRow(c: Catalogue, onClick: () -> Unit, onEdit: () -> Unit, 
 }
 
 @Composable
-private fun AboutCatalogues() {
+internal fun AboutCatalogues() {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -191,7 +114,7 @@ private fun AboutCatalogues() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                "Sylph opens EPUB books. Manga, anime and extensions come in later versions.",
+                "Sylph opens EPUB books, and web novels from the sources in Extensions. Manga and anime come in later versions.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

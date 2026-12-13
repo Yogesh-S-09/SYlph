@@ -31,8 +31,11 @@
         android:usesCleartextTraffic="true">
         <!-- Cleartext (http) is allowed for catalogues on a home network: Calibre, Kavita and
              Komga servers usually have no https there. Everything Sylph itself contacts is https. -->
+        <!-- Compose follows rotation, resizing and dark mode itself: the activity isn't recreated,
+             so open dialogs and half-typed text stay. -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.SYlph.Starting"
@@ -55,6 +58,46 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Theme.SYlph.ShortcutCard" />
+
+        <!-- "Open with" and "Share" for EPUB files: adds the book to the library and opens it. -->
+        <activity
+            android:name=".OpenBookActivity"
+            android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SYlph.ShortcutCard">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/epub+zip" />
+            </intent-filter>
+            <!-- Some apps don't know the type of an .epub file; the name tells. (Each extra dot in
+                 the name needs its own pattern: Android's pattern matching isn't greedy.) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.epub" />
+                <data android:pathPattern=".*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\.EPUB" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/epub+zip" />
+            </intent-filter>
+        </activity>
 
         <!-- Restarts the app after a backup is restored (its own short-lived process). -->
         <activity

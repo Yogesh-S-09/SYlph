@@ -11,16 +11,17 @@ import com.msy.sylph.core.data.SearchHit
 import com.msy.sylph.core.data.VisitMode
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.playback.ListenState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -71,7 +72,8 @@ class ReaderViewModel(
                 _ui.update { s -> s.copy(loading = false, error = it.message ?: "Cannot open this book") }
                 return@launch
             }
-            _ui.update { it.copy(title = book.entry.title, chapters = book.installments) }
+            val title = repo.withLibraryInfo(book.entry).title
+            _ui.update { it.copy(title = title, chapters = book.installments) }
 
             val progress = repo.progress(bookKey)
             val last = book.installments.lastIndex.coerceAtLeast(0)
@@ -284,17 +286,65 @@ class ReaderViewModel(
         const val SEARCH_DELAY_MS = 300L
     }
 
+    /** A novel from an online source (not an EPUB). */
+    val isOnline: Boolean get() = repo.isOnline(bookKey)
+
+    /** Where a chapter last failed to load. */
+    private var failedPosition: ReaderPosition? = null
+
+    /** An online novel's chapter failed: the network or the site may do better on a second try. */
+    val canRetry: Boolean
+        get() = failedPosition != null && _ui.value.error != null && repo.isOnline(bookKey)
+
+    fun retry() {
+        val position = failedPosition ?: return
+        errorShown()
+        open(position)
+    }
+
     private fun open(position: ReaderPosition) {
         loadJob?.cancel()
+        // Where to go back to if the chapter can't be read: the page that is showing.
+        val shown = _ui.value.position?.takeIf { it.chapter == _ui.value.chapter?.index }
         _ui.update { it.copy(loading = true, position = position) }
         loadJob = viewModelScope.launch {
             repo.chapter(bookKey, position.chapter)
                 .onSuccess { chapter ->
+                    failedPosition = null
                     _ui.update { it.copy(chapter = chapter, loading = false, error = null) }
                     repo.recordVisit(bookKey, chapter.index, chapter.installment.title, VisitMode.READ)
                 }
-                .onFailure { e -> _ui.update { it.copy(loading = false, error = e.message ?: "Cannot open chapter") } }
+                .onFailure { e ->
+                    if (e is CancellationException) return@onFailure
+                    failedPosition = position
+                    val title = _ui.value.chapters.getOrNull(position.chapter)?.title ?: "This chapter"
+                    _ui.update {
+                        it.copy(
+                            loading = false,
+                            error = "$title can't be read: ${e.message ?: "the book's file is damaged"}",
+                            position = shown ?: it.position,
+                        )
+                    }
+                }
         }
+    }
+
+    /**
+     * The chapter that couldn't be read when nothing else is showing (the book opened on it):
+     * the next one, if there is one.
+     */
+    val brokenChapterWithNext: Int?
+        get() {
+            val s = _ui.value
+            val failed = s.position?.chapter ?: return null
+            return failed.takeIf { s.error != null && s.chapter?.index != failed && failed + 1 < s.chapters.size }
+        }
+
+    fun skipBrokenChapter() {
+        val failed = brokenChapterWithNext ?: return
+        errorShown()
+        userNavigated()
+        open(ReaderPosition(failed + 1))
     }
 
     private fun setPosition(block: Int, char: Int, pageIndex: Int, pageCount: Int) {

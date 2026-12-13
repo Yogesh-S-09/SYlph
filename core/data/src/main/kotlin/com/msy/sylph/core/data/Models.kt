@@ -1,5 +1,6 @@
 package com.msy.sylph.core.data
 
+import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.InstallmentContent
 
@@ -25,7 +26,26 @@ data class LibraryBook(
     val categoryIds: Set<Long> = emptySet(),
     /** First chapter not marked read; "Continue" opens it (the last chapter if all are read). */
     val nextUnread: Int = 0,
+    /** The online source the novel comes from (a plugin id); null for an EPUB file. */
+    val sourceId: String? = null,
+    /** That source's name (its id when it isn't installed); null for an EPUB file. */
+    val sourceName: String? = null,
+    val status: EntryStatus = EntryStatus.UNKNOWN,
+    /** Language code, e.g. "en", when known. */
+    val language: String? = null,
+    val bookmarkCount: Int = 0,
+    /** Chapters on the device: every chapter of an EPUB, the downloaded ones of an online novel. */
+    val downloadedCount: Int = 0,
+    /** Online novels: when the source was last asked for new chapters. */
+    val lastCheckedAt: Long? = null,
+    /** When chapters last came in: the book added, or new chapters found. */
+    val chaptersFetchedAt: Long? = null,
+    /** Release date of the newest chapter, when the source dates its chapters. */
+    val latestChapterAt: Long? = null,
 ) {
+    /** An EPUB file (not a novel from an online source). */
+    val isLocal: Boolean get() = sourceId == null
+
     /** Chapter "Continue" opens: the first unread one, or the last chapter when all are read. */
     val continueChapter: Int get() = nextUnread.coerceIn(0, (chapterCount - 1).coerceAtLeast(0))
 

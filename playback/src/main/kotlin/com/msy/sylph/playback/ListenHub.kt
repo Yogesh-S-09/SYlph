@@ -65,6 +65,24 @@ data class ListenState(
 /** A transport button pressed by the user. */
 enum class UserAction { RESUME, SKIP }
 
+/** Media-control buttons the app carries out: it knows the book, its chapters and bookmarks. */
+enum class AppCommand { PREVIOUS_CHAPTER, NEXT_CHAPTER, BOOKMARK, STOP, TOGGLE_TIMER }
+
+/**
+ * The sleep timer as the media controls' progress bar shows it: [lengthMs] in all, and the
+ * time left: until [endsAt] (wall-clock time) while it counts down, else [leftMs] (held at a
+ * pause). [endOfChapter]: the timer stops at the end of the chapter instead.
+ */
+data class SleepClock(
+    val lengthMs: Long,
+    val endsAt: Long?,
+    val leftMs: Long,
+    val endOfChapter: Boolean = false,
+) {
+    /** Time left at [now] (wall clock). */
+    fun left(now: Long): Long = (endsAt?.let { it - now } ?: leftMs).coerceIn(0, lengthMs)
+}
+
 /**
  * Process-wide bridge between the UI and [PlaybackService]: the UI submits requests, the
  * service publishes [state]. Held by the [PlaybackHost] (the Application).
@@ -114,6 +132,18 @@ class ListenHub {
 
     /** Extra line for the media notification (the sleep timer), set by the app. */
     val notificationNote = MutableStateFlow<String?>(null)
+
+    /** The sleep timer for the media controls' progress bar, set by the app; null when off. */
+    val sleepClock = MutableStateFlow<SleepClock?>(null)
+
+    private val _commands = MutableSharedFlow<AppCommand>(extraBufferCapacity = 8)
+
+    /** Buttons of the media controls that the app carries out. */
+    val commands: SharedFlow<AppCommand> = _commands
+
+    internal fun command(command: AppCommand) {
+        _commands.tryEmit(command)
+    }
 
     @Volatile
     private var ended = false

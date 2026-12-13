@@ -21,6 +21,17 @@ data class BookEntity(
     val lastReadAt: Long?,
     /** Cover picked by the user; shown instead of [coverPath] when set. */
     val customCoverPath: String? = null,
+    /**
+     * Publication status (an `EntryStatus` name): from the source for online novels, as the
+     * user set it for EPUBs; null when unknown.
+     */
+    val status: String? = null,
+    /** Online novels: when the source was last asked for new chapters. */
+    val lastCheckedAt: Long? = null,
+    /** When chapters last came in: the book added, or new chapters found at its source. */
+    val chaptersFetchedAt: Long? = null,
+    /** Release date of the newest chapter, when the source dates its chapters. */
+    val latestChapterAt: Long? = null,
 )
 
 /** Where to resume a book: chapter, paragraph and character within it. */
@@ -104,6 +115,7 @@ data class BookWithProgress(
     val readCount: Int = 0,
     /** First chapter not marked read (where "Continue" goes). */
     val nextUnread: Int = 0,
+    val bookmarkCount: Int = 0,
 )
 
 /** A saved place in a chapter, with the text there and an optional note. */

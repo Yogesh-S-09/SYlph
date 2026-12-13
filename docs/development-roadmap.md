@@ -47,7 +47,7 @@ as in Mihon. Respect each site's terms and copyright.
 - [x] Categories, display options, chapter filters, statistics, cover viewer
 - [x] Storage folder, automatic backups, backup and restore by hand; About and update check
 
-## Phase 3 — Browse: OPDS catalogues (0.3) — in progress
+## Done — Phase 3: Browse, OPDS catalogues (0.3)
 - [x] `source/opds`: OPDS 1.x parser — navigation and acquisition feeds, covers and
       thumbnails (inline `data:` images too), paging, OpenSearch; readable errors for web
       pages, sign-in and network failures
@@ -61,21 +61,38 @@ as in Mihon. Respect each site's terms and copyright.
       "Allow background activity"; status in Text-to-speech › Behaviour
 - [x] Permanent release key: the preview certificate moved into a password-protected
       keystore, so 0.3 installs over 0.1–0.2 (`scripts/setup-release-signing.ps1`)
+- [x] Digest sign-in (Calibre's default) — in 0.4
 - [ ] OPDS 2 (JSON) — Project Gutenberg plans to retire its OPDS 1 feeds
-- [ ] Digest sign-in (Calibre's default), facets (sort / filter), downloads that survive the
-      app being closed (WorkManager)
+- [ ] Facets (sort / filter), downloads that survive the app being closed (WorkManager)
 
-## Phase 4 — Web novels (0.4, 3–4 weeks)
+## Done — Phase 4: Web novels (0.4)
 Online novels, read and listened to like EPUBs.
-- [ ] `source/extension`: repositories (add by URL), install / update / remove, version and
-      signature checks, a trust prompt per repository; shared by every later phase
-- [ ] JavaScript plugin host (QuickJS) with a fetch / HTML-parse / storage bridge
-- [ ] LNReader-compatible plugins: popular, latest, search, filters, novel details, chapter
-      list, chapter text → `InstallmentContent.Text`
-- [ ] Library entries from sources: update check, new-chapter badges, Updates list
-- [ ] Download chapters for offline reading and listening; WebView sign-in / Cloudflare
-      check for sites that need it
-- [ ] Listening streams across online chapters (prefetch the next one)
+- [x] `source/lnreader`: repositories added by URL (`plugins.min.json`), install / update /
+      remove, a trust warning when adding a repository; a plugin must load as the plugin it
+      claims to be. LNReader plugins aren't signed, so there is no signature check.
+- [x] JavaScript plugin host (QuickJS through quickjs-kt) with fetch, cheerio, htmlparser2,
+      dayjs, storage and AES bridges, memory and stack limits
+- [x] LNReader-compatible plugins: popular, latest, search, filters, novel details, paged
+      chapter lists, chapter text → `InstallmentContent.Text`; the plugins' own settings
+      (such as *Hide locked chapters*)
+- [x] Library entries from sources: check one novel or the whole library for new chapters;
+      new chapters count as unread
+- [x] Download chapters for offline reading and listening; a built-in web page for sites
+      that check for bots, sharing its cookies and user agent with the sources; sites that
+      refuse are reported in words with *Open the site*
+- [x] Listening streams across online chapters (the next two load ahead) and stops with a
+      message when a chapter can't be fetched
+- [x] Also in 0.4: open and share EPUBs into Sylph, customisable notification buttons with
+      a sleep-timer progress bar, and fixes from an audit (restore confirmation, removed
+      books stop playing, cleaner failed imports, edits kept on re-import, and more)
+- [x] Also in 0.4, after Mihon / TachiyomiSY: library Filter · Sort · Display · Group sheet
+      (tri-state filters, nine sort orders, four display modes with items per row and
+      badges, tabs by category / source / status / author) and library search; Browse tabs
+      Sources · Extensions · Migrate with pinned and last-used sources, *Latest* buttons,
+      global search, and migration between sources (chapters matched by number, then title);
+      *Incognito mode* and *Downloaded only* in More
+- [ ] Later: an Updates list and automatic update checks (WorkManager), sign-in for sources
+      that need an account, global search over OPDS catalogues
 
 ## Phase 5 — Manga (0.5, 4–6 weeks)
 In the spirit of Mihon / TachiyomiSY.

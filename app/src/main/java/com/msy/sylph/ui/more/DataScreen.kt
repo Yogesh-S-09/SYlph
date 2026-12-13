@@ -105,7 +105,7 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
                     Text("Made ${formatDate(info.created)}" + if (info.appVersion.isNotEmpty()) " with Sylph ${info.appVersion}" else "")
                     Text("${info.books.size} book${if (info.books.size == 1) "" else "s"}" + if (info.includesBooks) ", with the book files" else "")
                     Text(
-                        "Your library, progress, bookmarks and settings will be replaced by the backup's. Sylph restarts to finish.",
+                        "Your progress, bookmarks, categories and settings will be replaced by the backup's. Books added since stay in the library, without their progress. Sylph restarts to finish.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -146,6 +146,11 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (!app.backups.commitStagedRestore()) {
+                        Toast.makeText(context, "The restore was lost. Choose the backup again.", Toast.LENGTH_LONG).show()
+                        flow.staged = null
+                        return@TextButton
+                    }
                     app.listening.stop()
                     RestartActivity.restart(context)
                 }) { Text("Restart now") }
@@ -183,10 +188,18 @@ fun DataScreen(app: SylphApplication) {
         runCatching { app.storage.choose(uri) }
             .onSuccess {
                 scope.launch {
+                    // A folder chosen again (after a reinstall, or Android's backup was restored):
+                    // books the library has lost come back from it first.
+                    busy = "Looking for missing books…"
+                    val back = app.restoreMissingBooks()
                     busy = "Copying books to the folder…"
                     val n = app.copyBooksToFolder()
                     busy = null
-                    Toast.makeText(context, if (n > 0) "Copied $n book${if (n == 1) "" else "s"}" else "Storage folder set", Toast.LENGTH_SHORT).show()
+                    val message = listOfNotNull(
+                        back.takeIf { it > 0 }?.let { "Brought back $it book${if (it == 1) "" else "s"}" },
+                        n.takeIf { it > 0 }?.let { "Copied $it book${if (it == 1) "" else "s"}" },
+                    ).joinToString(". ").ifEmpty { "Storage folder set" }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 }
             }
             .onFailure { Toast.makeText(context, "Sylph can't use that folder", Toast.LENGTH_LONG).show() }
@@ -300,6 +313,8 @@ fun StorageOnboarding(app: SylphApplication) {
         runCatching { app.storage.choose(uri) }
             .onSuccess {
                 scope.launch {
+                    busy = "Looking for missing books…"
+                    app.restoreMissingBooks()
                     busy = "Copying books to the folder…"
                     app.copyBooksToFolder()
                     busy = null

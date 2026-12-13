@@ -54,7 +54,8 @@ class ListenController(context: Context, private val hub: ListenHub) {
     }
 
     fun previous() {
-        controller?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) }
+        // Not seekTo(position): the session reads that as a drag of the media controls' progress bar.
+        controller?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(it.currentMediaItemIndex, 0) }
     }
 
     fun stop() {

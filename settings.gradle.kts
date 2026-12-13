@@ -38,6 +38,8 @@ include(":core:data")
 include(":source:api")
 // OPDS catalogues (Project Gutenberg, Calibre, Kavita, Komga …): feeds, search, downloads
 include(":source:opds")
+// LNReader plugins (JavaScript, run in QuickJS): web novel sources from repositories the user adds
+include(":source:lnreader")
 
 // Text-to-speech contracts (Android engine + Windows companion engine implement these)
 include(":tts:api")
