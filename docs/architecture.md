@@ -37,15 +37,19 @@ SYlph/
 ├── feature/
 │   ├── library        [Compose] Library grid, History, Book details (chapter seek bar, go to chapter #)
 │   ├── reader         [Compose] Paginated reader, sentence + word highlight, reader settings
-│   └── browse         [Compose] Browse tab: OPDS catalogues, web novel sources, Extensions, novel page, web page
+│   ├── browse         [Compose] Browse tab: OPDS catalogues, web novel and comic sources, Extensions, Migrate
+│   ├── manga          [Compose] Page reader for InstallmentContent.Pages (comics, PDFs)
+│   └── player         [Compose] Video player and audiobook player for InstallmentContent.Streams
 │
 ├── source/
 │   ├── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
 │   ├── opds           [JVM]    OPDS 1.x parser + OkHttp client: feeds, OpenSearch, Basic / Digest sign-in, downloads
-│   └── lnreader       [JVM]    LNReader plugin host: repositories, install / update, QuickJS runtime, plugin settings
+│   ├── lnreader       [JVM]    LNReader plugin host: repositories, install / update, QuickJS runtime, plugin settings
+│   └── tachiyomi               Mihon's source API (eu.kanade.tachiyomi.*), extension repositories, private install, APK loading
 │
 ├── reader/
-│   └── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
+│   ├── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
+│   └── local                   CBZ / CBR / PDF / audiobook / video files → PageBook / StreamBook
 │
 ├── tts/
 │   ├── api            [JVM]    TtsEngine (FileTtsEngine | RemoteTtsEngine), TtsVoice, Utterance
@@ -61,9 +65,7 @@ Added as each phase needs them (create the module only when it gets real code):
 ```
 core/preferences     DataStore (replaces AppearanceStore / ReaderSettingsStore)
 reader/txt           Plain-text import → InstallmentContent.Text
-source/extension     Repositories, install / update, trust, generalised from source/lnreader  (Phase 5)
-reader/manga         Pager / webtoon reader for InstallmentContent.Pages                     (Phase 5)
-source/mihon         Compatibility layer for Mihon / Aniyomi extension APKs                  (Phase 5–6)
+Aniyomi anime extensions   eu.kanade.tachiyomi.animesource API beside the manga one in source/tachiyomi  (Phase 6)
 player/video         Media3 video player for InstallmentContent.Streams, "open in" players  (Phase 6)
 source/stremio       Stremio add-on protocol (HTTP JSON)                                     (Phase 7)
 sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion              (Phase 8)

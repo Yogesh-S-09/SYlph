@@ -76,7 +76,7 @@ class OpenBookActivity : ComponentActivity() {
             for (uri in uris) {
                 app.library.importOne(uri)
                     .onSuccess { keys += it }
-                    .onFailure { failure = (displayName(uri) ?: "A file") + ": " + (it.message ?: "not a readable EPUB") }
+                    .onFailure { failure = (displayName(uri) ?: "A file") + ": " + (it.message ?: "not a file Sylph can open") }
             }
             if (keys.isEmpty()) {
                 finishWith("Couldn't open ${failure ?: "the book"}")

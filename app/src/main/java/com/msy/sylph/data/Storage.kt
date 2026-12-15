@@ -120,7 +120,7 @@ class StorageFolder(context: Context, private val settings: StorageSettings) {
     }
 
     /**
-     * Copies [file] (an imported EPUB, named by its sha1) to `books/<title>.epub`, unless it
+     * Copies [file] (an imported EPUB, CBZ or PDF, named by its sha1) to `books/<title>.<ext>`, unless it
      * was copied before. Returns false if there is no folder or the copy failed.
      */
     suspend fun copyBook(file: File, title: String): Boolean = withContext(Dispatchers.IO) {
@@ -128,7 +128,7 @@ class StorageFolder(context: Context, private val settings: StorageSettings) {
         val id = file.nameWithoutExtension
         val dir = subdir(BOOKS) ?: return@withContext false
         settings.mirroredName(id)?.let { name -> if (dir.findFile(name) != null) return@withContext true }
-        val name = uniqueName(dir, safeName(title), "epub")
+        val name = uniqueName(dir, safeName(title), file.extension.ifEmpty { "epub" })
         val target = dir.createFile(BINARY, name) ?: return@withContext false
         val ok = runCatching {
             resolver.openOutputStream(target.uri)?.use { out -> file.inputStream().use { it.copyTo(out) } } != null
@@ -146,7 +146,7 @@ class StorageFolder(context: Context, private val settings: StorageSettings) {
     suspend fun restoreBooks(missing: Collection<File>): List<File> = withContext(Dispatchers.IO) {
         val dir = root()?.findFile(BOOKS)?.takeIf { it.isDirectory } ?: return@withContext emptyList()
         val wanted = missing.associateBy { it.nameWithoutExtension }.toMutableMap()
-        val copies = dir.listFiles().filter { it.isFile && it.name?.endsWith(".epub", ignoreCase = true) == true }
+        val copies = dir.listFiles().filter { f -> f.isFile && BOOK_TYPES.any { f.name?.endsWith(".$it", ignoreCase = true) == true } }
         val byName = copies.associateBy { it.name }
         val recorded = wanted.keys.mapNotNull { id -> settings.mirroredName(id)?.let(byName::get) }
         val restored = mutableListOf<File>()
@@ -194,6 +194,9 @@ class StorageFolder(context: Context, private val settings: StorageSettings) {
     companion object {
         const val BOOKS = "books"
         const val BACKUPS = "backups"
+
+        /** Book files copied to the folder (audio and video stay where they are). */
+        val BOOK_TYPES = listOf("epub", "cbz", "pdf")
 
         /** Keeps names exactly as given (a typed MIME type could make providers add extensions). */
         const val BINARY = "application/octet-stream"

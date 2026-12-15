@@ -3,6 +3,8 @@ package com.msy.sylph.core.data
 import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.InstallmentContent
+import com.msy.sylph.core.model.MediaKind
+import com.msy.sylph.core.model.Shelf
 
 data class LibraryBook(
     val key: String,
@@ -42,7 +44,11 @@ data class LibraryBook(
     val chaptersFetchedAt: Long? = null,
     /** Release date of the newest chapter, when the source dates its chapters. */
     val latestChapterAt: Long? = null,
+    /** What the book is: which library shows it and what opens it. */
+    val kind: MediaKind = MediaKind.NOVEL,
 ) {
+    val shelf: Shelf get() = Shelf.of(kind)
+
     /** An EPUB file (not a novel from an online source). */
     val isLocal: Boolean get() = sourceId == null
 
@@ -80,7 +86,7 @@ data class ChapterProgress(
     val read: Boolean,
 )
 
-enum class VisitMode { READ, LISTEN }
+enum class VisitMode { READ, LISTEN, WATCH }
 
 data class HistoryItem(
     val bookKey: String,
@@ -91,6 +97,7 @@ data class HistoryItem(
     val chapterCount: Int,
     val mode: VisitMode,
     val visitedAt: Long,
+    val kind: MediaKind = MediaKind.NOVEL,
 )
 
 /** A loaded chapter: its place in the book plus its text blocks. */

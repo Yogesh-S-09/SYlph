@@ -5,6 +5,7 @@ plugins {
 dependencies {
     api(project(":source:opds"))
     api(project(":source:lnreader"))
+    api(project(":source:tachiyomi"))
     implementation(project(":core:data"))
     implementation(project(":core:designsystem"))
     implementation(libs.coil.compose)

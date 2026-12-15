@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.4.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
+  <b>v0.5.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
 </p>
 
 ---
@@ -57,6 +57,28 @@
   search** asks every source (or the pinned ones) at once.
 - **Migrate** a book to another source (or an EPUB to a web novel): read chapters, bookmarks,
   history, categories and a custom cover carry over; *Copy* keeps both.
+
+### Novels · Comics · Anime
+- Press **Library** again to switch between **Novels**, **Comics** and **Anime**; History and
+  Browse follow. Move a book to another library from the selection bar.
+- **Add files**: EPUB and **PDF**, comics (**CBZ**, **CBR**), audiobooks (**M4B** with its
+  chapters, M4A, MP3) and videos (**MKV**, MP4, WebM, AVI). Audio and video stay where they
+  are; Sylph only keeps a permission to read them. *Open with* and *Share* work for all of them.
+- **Page reader** for comics and PDFs: right to left, left to right, vertical pages or a long
+  strip (webtoon), pinch and double-tap zoom, preloading, progress per page.
+- **Audiobooks** play in the background with the notification and lock-screen controls,
+  chapters, ±30 s, speed and a sleep timer, and a mini player on the home screen.
+- **Videos** play full screen with audio and subtitle tracks, speed, swipes for brightness
+  and volume, picture-in-picture and resume, or in **another player** (VLC, mpv, MX, Just Player).
+
+### Comics from Mihon extensions
+- Add a **Mihon extension repository** you trust in *Browse › Extensions* (Comics), then
+  install extensions. They're installed **privately** inside Sylph, with no system install, and
+  updates must be signed with the same key as the repository's.
+- Sylph carries **Mihon's own source API** (extension library 1.4 to 1.7, Apache-2.0), so
+  current extensions run unchanged. Tested with MangaDex.
+- Browse popular and latest series and search; each series has a page with *Add to library*;
+  chapters open in the page reader.
 
 ### Web novels
 - **LNReader plugins**: add a plugin repository you trust in *Browse › Extensions* (Sylph
@@ -114,10 +136,10 @@
 
 ## Install
 
-1. Download `Sylph-0.4.0.apk` from the [v0.4.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.4.0).
+1. Download `Sylph-0.5.0.apk` from the [v0.5.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.5.0).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1 to 0.3.0? Install 0.4.0 over it; your library and progress are kept.
+Already on 0.1 to 0.4.0? Install 0.5.0 over it; your library and progress are kept.
 
 > From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
 > the previews were signed with, so you don't need to uninstall anything (the earlier note
@@ -174,6 +196,10 @@ feature/library      Library, history, book details
 feature/reader       Paginated reader, highlighting, reader settings
 feature/browse       Browse tab: OPDS catalogues, web novel sources, Extensions
 reader/epub          Readium-based EPUB import
+reader/local         CBZ / CBR / PDF / audiobook / video files, MP4 chapter reader
+feature/manga        Page reader for comics and PDFs
+feature/player       Video player and audiobook player (Media3)
+source/tachiyomi     Mihon's source API, and loading Mihon extension APKs
 tts/api, tts/android Speech engine contracts and the Android engine
 playback             Media3 session that plays synthesised speech
 source/api           Source / extension contracts (for later online sources)
@@ -192,10 +218,9 @@ More detail: [docs/architecture.md](docs/architecture.md).
 - [x] **0.4** — web novels: LNReader plugins, read and listened to like EPUBs; TachiyomiSY-style
   library filters, sorts and groups; Browse tabs with pins, global search and migration;
   incognito and downloaded-only modes; open / share EPUBs
-- [ ] **0.5** — manga: press *Library* again to switch Novels · Manga · Anime; manga reader,
-      local and server comics, Mihon extensions
-- [ ] **0.6** — anime: ExoPlayer player, *open in* VLC / Just Player / MX / mpv, Aniyomi-style
-      extensions
+- [x] **0.5** — Novels · Comics · Anime libraries; page reader; CBZ / CBR / PDF, audiobooks and
+      videos from the phone; Mihon extensions for comics
+- [ ] **0.6** — Aniyomi anime extensions, comic chapter downloads, Komga / Kavita comics, trackers
 - [ ] **0.7** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins, trackers
 - [ ] **0.8** — Windows companion: media keys, now-playing overlay, speech from the PC
 - [ ] **1.0** — chapters from the table of contents, images in books, TXT, accessibility

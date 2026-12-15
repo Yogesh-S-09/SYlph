@@ -57,6 +57,8 @@ class WebNovels(
     private val scope: CoroutineScope,
     /** The browser user agent plugins and Sylph's web pages both use (bot checks tie their cookie to it). */
     val userAgent: () -> String,
+    /** Mihon sources (comics), when their extensions are supported. */
+    val tachiyomi: TachiyomiNovels? = null,
 ) {
     private val _adding = MutableStateFlow<Map<String, AddState>>(emptyMap())
 
@@ -127,7 +129,11 @@ class WebNovels(
         set(key, AddState.Running)
         scope.launch {
             try {
-                val novel = if (preview != null) novels.complete(source, path, preview) else novels.novel(source, path)
+                val novel = when {
+                    source.startsWith(TachiyomiNovels.PREFIX) -> (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
+                    preview != null -> novels.complete(source, path, preview)
+                    else -> novels.novel(source, path)
+                }
                 if (novel.chapters.isEmpty()) throw IOException("The source lists no chapters for this novel")
                 library.addOnline(source, path, novel)
                 set(key, AddState.Done(key))

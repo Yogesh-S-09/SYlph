@@ -3,6 +3,7 @@
 package com.msy.sylph.feature.browse
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -41,7 +42,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.source.lnreader.InstalledPlugin
+import com.msy.sylph.source.tachiyomi.TachiyomiExtensions
 import kotlinx.coroutines.launch
 
 /**
@@ -58,6 +61,10 @@ fun BrowseScreen(
     onGlobalSearch: () -> Unit,
     /** The library's books from a source (null: the EPUB files), to migrate. */
     onMigrateSource: (sourceId: String?) -> Unit,
+    /** The library chosen with the Library tab's switcher: its sources and extensions show. */
+    shelf: Shelf = Shelf.NOVELS,
+    comics: TachiyomiExtensions? = null,
+    onOpenComicSource: (id: Long, latest: Boolean) -> Unit = { _, _ -> },
 ) {
     val store = browse.catalogues
     val scope = rememberCoroutineScope()
@@ -67,14 +74,20 @@ fun BrowseScreen(
     val catalogues by store.catalogues.collectAsStateWithLifecycle()
     val sources by web.extensions.installed.collectAsStateWithLifecycle()
     val repositories by web.extensions.repositories.collectAsStateWithLifecycle()
-    val updates = remember(sources, repositories) { sources.count { web.extensions.updateFor(it) != null } }
+    val comicInstalled by (comics?.installed ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
+    val comicRepos by (comics?.repositories ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
+    val updates = when (shelf) {
+        Shelf.COMICS -> remember(comicInstalled, comicRepos) { comicInstalled.count { comics?.updateFor(it) != null } }
+        Shelf.NOVELS -> remember(sources, repositories) { sources.count { web.extensions.updateFor(it) != null } }
+        Shelf.ANIME -> 0
+    }
     val byCount by prefs.migrateByCount.collectAsStateWithLifecycle()
     val addNew = { editing = Catalogue(id = store.newId(), title = "", url = "") }
     val refresh: () -> Unit = {
         if (!refreshing) {
             refreshing = true
             scope.launch {
-                web.extensions.refreshRepositories()
+                if (shelf == Shelf.COMICS) comics?.refreshRepositories() else web.extensions.refreshRepositories()
                 refreshing = false
             }
         }
@@ -87,7 +100,7 @@ fun BrowseScreen(
             windowInsets = WindowInsets(0),
             actions = {
                 when (tab) {
-                    0 -> {
+                    0 -> if (shelf == Shelf.NOVELS) {
                         if (sources.isNotEmpty()) {
                             IconButton(onClick = onGlobalSearch) { Icon(SylphIcons.Search, contentDescription = "Search all sources") }
                         }
@@ -95,7 +108,7 @@ fun BrowseScreen(
                     }
                     1 -> if (refreshing) {
                         CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-                    } else if (repositories.isNotEmpty()) {
+                    } else if (if (shelf == Shelf.COMICS) comicRepos.isNotEmpty() else repositories.isNotEmpty()) {
                         IconButton(onClick = refresh) { Icon(SylphIcons.Refresh, contentDescription = "Check the repositories again") }
                     }
                     else -> IconButton(onClick = { prefs.setMigrateByCount(!byCount) }) {
@@ -113,8 +126,11 @@ fun BrowseScreen(
             )
             Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Migrate") })
         }
-        when (tab) {
-            0 -> SourcesTab(
+        when {
+            shelf == Shelf.ANIME && tab < 2 -> NotYet()
+            shelf == Shelf.COMICS && tab == 0 && comics != null -> ComicSourcesTab(comics, prefs, onOpenComicSource, onExtensions = { tab = 1 })
+            shelf == Shelf.COMICS && tab == 1 && comics != null -> ComicExtensionsTab(comics, refreshing, onRefresh = refresh)
+            tab == 0 -> SourcesTab(
                 browse,
                 web,
                 prefs,
@@ -130,8 +146,8 @@ fun BrowseScreen(
                 onAdd = addNew,
                 onExtensions = { tab = 1 },
             )
-            1 -> ExtensionsTab(web, refreshing, onRefresh = refresh)
-            else -> MigrateTab(web, byCount, onMigrateSource)
+            tab == 1 -> ExtensionsTab(web, refreshing, onRefresh = refresh)
+            else -> MigrateTab(web, byCount, onMigrateSource, shelf)
         }
     }
 
@@ -310,8 +326,9 @@ private data class MigrateGroup(val sourceId: String?, val name: String, val cou
 
 /** Browse › Migrate: the sources the library's books come from. */
 @Composable
-private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (String?) -> Unit) {
-    val books by web.libraryBooks.collectAsStateWithLifecycle(emptyList())
+private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (String?) -> Unit, shelf: Shelf) {
+    val all by web.libraryBooks.collectAsStateWithLifecycle(emptyList())
+    val books = all.filter { it.shelf == shelf }
     val installed by web.extensions.installed.collectAsStateWithLifecycle()
     val groups = remember(books, byCount) {
         val list = books.groupBy { it.sourceId }.map { (id, same) ->
@@ -354,5 +371,19 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
                 Icon(SylphIcons.ChevronRight, contentDescription = null)
             }
         }
+    }
+}
+
+/** Anime sources aren't here yet. */
+@Composable
+private fun NotYet() {
+    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Anime sources are coming", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Aniyomi extensions aren't supported yet. Add your own videos (MKV, MP4, WebM) in the Library with Add files.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }

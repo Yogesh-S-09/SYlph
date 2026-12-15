@@ -1,5 +1,6 @@
 package com.msy.sylph.core.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -32,6 +33,8 @@ data class BookEntity(
     val chaptersFetchedAt: Long? = null,
     /** Release date of the newest chapter, when the source dates its chapters. */
     val latestChapterAt: Long? = null,
+    /** A `MediaKind` name: which library shows the book and what opens it. */
+    @ColumnInfo(defaultValue = "NOVEL") val kind: String = "NOVEL",
 )
 
 /** Where to resume a book: chapter, paragraph and character within it. */
@@ -187,4 +190,5 @@ data class HistoryWithBook(
     val bookTitle: String,
     val coverPath: String?,
     val chapterCount: Int,
+    val kind: String = "NOVEL",
 )

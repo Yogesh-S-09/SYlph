@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,6 +80,9 @@ import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
+import com.msy.sylph.core.model.MediaKind
+import com.msy.sylph.core.model.PageBook
+import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.playback.ListenState
 import java.io.InputStream
 import kotlin.math.roundToInt
@@ -107,6 +109,11 @@ class BookDetailsViewModel(
 
     private val _chapters = MutableStateFlow<List<Installment>?>(null)
     val chapters: StateFlow<List<Installment>?> = _chapters.asStateFlow()
+
+    private val _text = MutableStateFlow(true)
+
+    /** Text that can be read aloud (not pages, an audiobook or a video). */
+    val text: StateFlow<Boolean> = _text.asStateFlow()
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -145,7 +152,10 @@ class BookDetailsViewModel(
     init {
         viewModelScope.launch {
             repo.open(bookKey)
-                .onSuccess { _chapters.value = it.installments }
+                .onSuccess {
+                    _text.value = it !is PageBook && it !is StreamBook
+                    _chapters.value = it.installments
+                }
                 .onFailure { _error.value = it.message ?: "Cannot open this book" }
         }
         viewModelScope.launch { _bookCategories.value = repo.categoriesOf(bookKey) }
@@ -312,6 +322,7 @@ fun BookDetailsScreen(
 ) {
     val vm: BookDetailsViewModel = viewModel(key = bookKey) { BookDetailsViewModel(repo, session, bookKey) }
     val book by vm.book.collectAsStateWithLifecycle()
+    val isText by vm.text.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
     val chapterProgress by vm.chapterProgress.collectAsStateWithLifecycle()
     val listen by vm.listen.collectAsStateWithLifecycle()
@@ -407,7 +418,7 @@ fun BookDetailsScreen(
                                 var open by remember { mutableStateOf(false) }
                                 IconButton(onClick = { open = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
                                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    if (vm.online) {
+                                    if (vm.online && isText) {
                                         DropdownMenuItem(
                                             text = { Text("Download the next 10 chapters") },
                                             leadingIcon = { Icon(SylphIcons.Download, contentDescription = null) },
@@ -487,7 +498,7 @@ fun BookDetailsScreen(
                                             coverActions.pick()
                                         },
                                     )
-                                    if (onAddListenShortcut != null) {
+                                    if (onAddListenShortcut != null && isText) {
                                         DropdownMenuItem(
                                             text = { Text("Add listening shortcut to home screen") },
                                             leadingIcon = { Icon(SylphIcons.Listen, contentDescription = null) },
@@ -538,7 +549,7 @@ fun BookDetailsScreen(
                                 listening = listeningHere,
                                 onCover = { showCover = true },
                                 onRead = { onRead(null) },
-                                onListen = { vm.listen() },
+                                onListen = if (isText) ({ vm.listen() }) else null,
                             )
                         }
                         item(key = "count") {
@@ -619,11 +630,13 @@ fun BookDetailsScreen(
                             vm.markReadUntil(last)
                             selection = emptySet()
                         }
-                        BarAction(SylphIcons.Listen, "Listen") {
-                            vm.listen(selection.min())
-                            selection = emptySet()
+                        if (isText) {
+                            BarAction(SylphIcons.Listen, "Listen") {
+                                vm.listen(selection.min())
+                                selection = emptySet()
+                            }
                         }
-                        if (vm.online) {
+                        if (vm.online && isText) {
                             BarAction(SylphIcons.Download, "Download") {
                                 vm.download(selection)
                                 selection = emptySet()
@@ -722,7 +735,8 @@ private fun Header(
     listening: Boolean,
     onCover: () -> Unit,
     onRead: () -> Unit,
-    onListen: () -> Unit,
+    /** Read aloud; null for pages, audiobooks and videos. */
+    onListen: (() -> Unit)?,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val background = MaterialTheme.colorScheme.background
@@ -782,15 +796,26 @@ private fun Header(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val played = book.kind == MediaKind.AUDIOBOOK || book.kind == MediaKind.VIDEO || book.kind == MediaKind.ANIME
                 Button(onClick = onRead, modifier = Modifier.weight(1f)) {
-                    Icon(SylphIcons.Read, contentDescription = null)
+                    Icon(if (played) SylphIcons.Play else SylphIcons.Read, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(if (book.started || book.readCount > 0) "Continue · Ch ${book.continueChapter + 1}" else "Start reading")
+                    val unit = if (book.kind == MediaKind.VIDEO || book.kind == MediaKind.ANIME) "Ep" else "Ch"
+                    Text(
+                        when {
+                            book.started || book.readCount > 0 -> "Continue · $unit ${book.continueChapter + 1}"
+                            book.kind == MediaKind.AUDIOBOOK -> "Start listening"
+                            played -> "Start watching"
+                            else -> "Start reading"
+                        },
+                    )
                 }
-                OutlinedButton(onClick = onListen, enabled = !listening) {
-                    Icon(SylphIcons.Listen, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (listening) "Listening" else "Listen")
+                if (onListen != null) {
+                    OutlinedButton(onClick = onListen, enabled = !listening) {
+                        Icon(SylphIcons.Listen, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (listening) "Listening" else "Listen")
+                    }
                 }
             }
             book.description?.takeIf { it.isNotBlank() }?.let { description ->

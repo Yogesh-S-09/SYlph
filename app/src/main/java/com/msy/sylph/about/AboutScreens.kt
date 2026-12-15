@@ -166,6 +166,18 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.5.0",
+        listOf(
+            "Novels · Comics · Anime: press Library again to switch libraries; History and Browse follow",
+            "Mihon extensions for comics: add a repository, install extensions (privately, no system install), " +
+                "browse, search, add series and read them",
+            "A page reader for comics and PDFs: right to left, left to right, vertical, or a long strip, with zoom",
+            "Add CBZ, CBR and PDF files, audiobooks (M4B with chapters, MP3) and videos (MKV, MP4, WebM)",
+            "Audiobooks play in the background with chapters, speed and a sleep timer; videos play with tracks, " +
+                "subtitles, picture-in-picture, or in another player",
+        ),
+    ),
+    ChangelogEntry(
         "0.4.0",
         listOf(
             "Web novels: add an LNReader plugin repository in Browse › Extensions, install sources, " +
@@ -232,7 +244,12 @@ private val SOURCE_NOTICES = "${SylphLinks.REPOSITORY}/blob/main/source/lnreader
 
 private val Licenses = listOf(
     License("AndroidX, Jetpack Compose, Room, Media3, Navigation 3", "Google / The Android Open Source Project", "Apache License 2.0", APACHE),
-    License("Kotlin, kotlinx.coroutines", "JetBrains", "Apache License 2.0", APACHE),
+    License("Kotlin, kotlinx.coroutines, kotlinx.serialization", "JetBrains", "Apache License 2.0", APACHE),
+    License("Mihon source API and network helpers (for Mihon extensions)", "The Mihon Open Source Project", "Apache License 2.0", "https://github.com/mihonapp/mihon/blob/main/LICENSE"),
+    License("Injekt (Mihon's fork)", "Jayson Minard / Mihon", "MIT License", "https://github.com/mihonapp/injekt"),
+    License("RxJava 1", "ReactiveX", "Apache License 2.0", APACHE),
+    License("OkHttp Brotli and Zstandard", "Square, Inc.", "Apache License 2.0", APACHE),
+    License("junrar (reading CBR comics)", "junrar contributors", "UnRAR License", "https://github.com/junrar/junrar/blob/master/LICENSE"),
     License("Guava (ListenableFuture)", "Google", "Apache License 2.0", APACHE),
     License("Readium Kotlin Toolkit", "Readium Foundation", "BSD 3-Clause License", "https://github.com/readium/kotlin-toolkit/blob/develop/LICENSE"),
     License("jsoup", "Jonathan Hedley", "MIT License", "https://jsoup.org/license"),

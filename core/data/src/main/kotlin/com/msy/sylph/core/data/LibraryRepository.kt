@@ -21,6 +21,10 @@ import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.TextBlock
 import com.msy.sylph.reader.epub.EpubBook
 import com.msy.sylph.reader.epub.EpubLibrary
+import com.msy.sylph.reader.local.LocalFormat
+import com.msy.sylph.reader.local.LocalMedia
+import com.msy.sylph.core.model.Shelf
+import com.msy.sylph.core.model.MediaKind
 import java.io.File
 import java.io.InputStream
 import kotlinx.coroutines.CancellationException
@@ -58,6 +62,8 @@ class LibraryRepository(
     private val web: WebLibrary? = null,
     /** Incognito mode (More): nothing read or listened to is remembered. */
     private val incognito: () -> Boolean = { false },
+    /** Comics, PDFs, audiobooks and videos from the phone (null: EPUBs only). */
+    private val local: LocalMedia? = null,
 ) {
     private val lock = Mutex()
     private val openBooks = object : LinkedHashMap<String, Book>(4, 0.75f, true) {
@@ -96,6 +102,7 @@ class LibraryRepository(
                 chapterCount = it.chapterCount,
                 mode = runCatching { VisitMode.valueOf(it.history.mode) }.getOrDefault(VisitMode.READ),
                 visitedAt = it.history.visitedAt,
+                kind = MediaKind.entries.firstOrNull { k -> k.name == it.kind } ?: MediaKind.NOVEL,
             )
         }
     }
@@ -146,10 +153,10 @@ class LibraryRepository(
     }
 
     /**
-     * Imports one EPUB (a picked file, or a download) and returns the book's key. The same
-     * book imported again keeps its key, progress and history.
+     * Imports one EPUB, comic, PDF, audiobook or video (a picked file, or a download) and
+     * returns the book's key. The same book imported again keeps its key, progress and history.
      */
-    suspend fun importOne(uri: Uri): Result<String> = epubs.import(uri).map { book ->
+    suspend fun importOne(uri: Uri): Result<String> = (if (local?.accepts(uri) == true) local.import(uri) else epubs.import(uri)).map { book ->
         register(book)
         lock.withLock { if (book.entry.key !in openBooks) openBooks[book.entry.key] = book else book.close() }
         runCatching { onImported?.invoke(book.entry.key, book.entry.title) }
@@ -166,11 +173,26 @@ class LibraryRepository(
                 book.close()
             }
         }
+        for (file in local?.importedFiles().orEmpty()) {
+            val key = if (file.parentFile?.name == "media") localKeyOfCopy(file) else file.absolutePath
+            if (key == null || key in known) continue
+            local?.open(key)?.onSuccess { book ->
+                register(book)
+                book.close()
+            }
+        }
+    }
+
+    /** A copied audio or video file's library key. */
+    private fun localKeyOfCopy(file: File): String? = when (LocalFormat.of(file.name, null)?.kind) {
+        MediaKind.AUDIOBOOK -> LocalMedia.MEDIA_AUDIO + file.absolutePath
+        MediaKind.VIDEO -> LocalMedia.MEDIA_VIDEO + file.absolutePath
+        else -> null
     }
 
     /** Reads a book file that was put back again (its cover image is made anew); keeps the user's edits. */
     suspend fun refreshFile(key: String) {
-        epubs.open(File(key)).onSuccess { book ->
+        (if (local?.kindOf(key) != null) local.open(key) else epubs.open(File(key))).onSuccess { book ->
             register(book)
             book.close()
         }
@@ -181,6 +203,8 @@ class LibraryRepository(
         val opened: Result<Book> = if (WebKey.isWeb(key)) {
             val online = web ?: return@withLock Result.failure(IllegalStateException("Online novels can't be opened here"))
             runCatching { online.open(key) }
+        } else if (local?.kindOf(key) != null) {
+            local.open(key)
         } else {
             epubs.open(File(key))
         }
@@ -300,6 +324,7 @@ class LibraryRepository(
                 lastCheckedAt = now,
                 chaptersFetchedAt = if (existing == null || newChapters > 0) now else existing.chaptersFetchedAt ?: existing.addedAt,
                 latestChapterAt = latest ?: existing?.latestChapterAt,
+                kind = existing?.kind ?: (web?.kindOf(key) ?: MediaKind.NOVEL).name,
             ),
         )
     }
@@ -693,6 +718,11 @@ class LibraryRepository(
         }
         val custom = db.books().get(key)?.customCoverPath
         db.books().delete(key)
+        if (local?.kindOf(key) != null) {
+            withContext(Dispatchers.IO) { custom?.let { File(it).delete() } }
+            local.delete(key)
+            return
+        }
         withContext(Dispatchers.IO) {
             custom?.let { File(it).delete() }
             if (WebKey.isWeb(key)) return@withContext
@@ -703,7 +733,23 @@ class LibraryRepository(
         if (WebKey.isWeb(key)) web?.delete(key)
     }
 
-    private suspend fun register(book: EpubBook) {
+    /** Moves books to another library (novels, comics, anime); an audiobook or video keeps its kind there. */
+    suspend fun moveTo(keys: Collection<String>, shelf: Shelf) {
+        val rows = keys.mapNotNull { db.books().get(it) }
+        for ((kind, group) in rows.groupBy { row ->
+            val now = MediaKind.entries.firstOrNull { it.name == row.kind } ?: MediaKind.NOVEL
+            when {
+                Shelf.of(now) == shelf -> now
+                shelf == Shelf.NOVELS -> MediaKind.NOVEL
+                shelf == Shelf.COMICS -> MediaKind.MANGA
+                else -> MediaKind.ANIME
+            }
+        }) {
+            db.books().setKind(group.map { it.key }, kind.name)
+        }
+    }
+
+    private suspend fun register(book: Book) {
         val entry = book.entry
         val existing = db.books().get(entry.key)
         // The same file imported again (a download, a restore): keep what the user edited.
@@ -723,6 +769,8 @@ class LibraryRepository(
                 lastCheckedAt = existing?.lastCheckedAt,
                 chaptersFetchedAt = existing?.chaptersFetchedAt,
                 latestChapterAt = existing?.latestChapterAt,
+                // A book the user moved to another library stays there.
+                kind = existing?.kind ?: entry.kind.name,
             ),
         )
     }
@@ -754,6 +802,7 @@ class LibraryRepository(
             lastCheckedAt = book.lastCheckedAt,
             chaptersFetchedAt = book.chaptersFetchedAt ?: book.addedAt,
             latestChapterAt = book.latestChapterAt,
+            kind = MediaKind.entries.firstOrNull { it.name == book.kind } ?: MediaKind.NOVEL,
         )
     }
 

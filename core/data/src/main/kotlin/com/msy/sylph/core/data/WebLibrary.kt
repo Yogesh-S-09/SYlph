@@ -7,6 +7,8 @@ import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.InstallmentContent
 import com.msy.sylph.core.model.MediaKind
+import com.msy.sylph.core.model.PageBook
+import com.msy.sylph.core.model.Page
 import com.msy.sylph.core.model.SourceId
 import com.msy.sylph.reader.epub.HtmlBlocks
 import java.io.File
@@ -50,6 +52,12 @@ interface OnlineNovels {
 
     /** The web page of a novel or chapter, to open in a browser. */
     suspend fun webUrl(source: String, path: String, isNovel: Boolean): String?
+
+    /** What the source's entries are: novels (text chapters) unless it says. */
+    fun kindOf(source: String): MediaKind = MediaKind.NOVEL
+
+    /** A comic chapter's pages (sources whose [kindOf] is MANGA). */
+    suspend fun pages(source: String, path: String): List<Page> = throw UnsupportedOperationException("$source has no pages")
 }
 
 data class OnlineNovel(
@@ -183,7 +191,7 @@ class WebLibrary(
     /** Opens the novel, fetching its details first if they aren't kept (a restored library). */
     suspend fun open(key: String): Book {
         val stored = stored(key) ?: refresh(key).first
-        return WebNovelBook(key, stored)
+        return if (sources.kindOf(stored.source) == MediaKind.MANGA) WebPagesBook(key, stored) else WebNovelBook(key, stored)
     }
 
     /** The chapter's HTML: kept, or fetched and kept. */
@@ -279,6 +287,9 @@ class WebLibrary(
 
     fun sourceLanguage(key: String): String? = WebKey.parse(key)?.let { sources.sourceLanguage(it.first) }
 
+    /** What the entry is (by its source): a novel, or a comic read page by page. */
+    fun kindOf(key: String): MediaKind = WebKey.parse(key)?.let { sources.kindOf(it.first) } ?: MediaKind.NOVEL
+
     /** The novel's page on its site. */
     suspend fun webUrl(key: String): String? {
         val (source, path) = WebKey.parse(key) ?: return null
@@ -357,6 +368,34 @@ class WebLibrary(
             tmp.copyTo(file, overwrite = true)
             tmp.delete()
         }
+    }
+
+    /** A comic from an online source: its chapters' pages are asked for when read. */
+    private inner class WebPagesBook(private val key: String, private val stored: Stored) : PageBook {
+        private val sourceId = SourceId("tachiyomi:${stored.source}")
+
+        override val entry = Entry(
+            sourceId = sourceId,
+            key = key,
+            kind = MediaKind.MANGA,
+            title = stored.novel.title,
+            authors = stored.novel.authors,
+            coverUrl = stored.cover?.let { Uri.fromFile(it).toString() } ?: stored.novel.coverUrl,
+            description = stored.novel.description,
+            genres = stored.novel.genres,
+            status = stored.novel.status,
+        )
+
+        override val installments: List<Installment> = stored.novel.chapters.mapIndexed { i, c ->
+            Installment(sourceId, key, c.path, c.title.ifBlank { "Chapter ${i + 1}" }, number = c.number)
+        }
+
+        override suspend fun pages(installment: Installment): Result<InstallmentContent.Pages> = runCatching {
+            if (downloadedOnly()) throw IllegalStateException("Comic chapters from sources aren't kept offline yet. Turn off Downloaded only in More to read it.")
+            InstallmentContent.Pages(sources.pages(stored.source, installment.key))
+        }
+
+        override fun close() = Unit
     }
 
     /** An online novel opened for reading or listening. */

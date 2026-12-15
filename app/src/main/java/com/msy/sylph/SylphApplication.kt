@@ -20,20 +20,30 @@ import com.msy.sylph.data.StorageFolder
 import com.msy.sylph.data.StorageSettings
 import com.msy.sylph.feature.browse.Browse
 import com.msy.sylph.feature.browse.CatalogueStore
+import com.msy.sylph.feature.browse.OnlineSources
 import com.msy.sylph.feature.browse.PluginNovels
 import com.msy.sylph.feature.browse.SourcePreferences
+import com.msy.sylph.feature.browse.TachiyomiNovels
 import com.msy.sylph.feature.browse.WebNovels
 import com.msy.sylph.feature.browse.WebViewCookieJar
 import com.msy.sylph.feature.library.LibraryPreferences
+import com.msy.sylph.feature.manga.PageImages
+import com.msy.sylph.feature.manga.PageReaderSettings
+import com.msy.sylph.feature.manga.decodePage
+import com.msy.sylph.feature.player.AudiobookHost
+import com.msy.sylph.feature.player.Audiobooks
 import com.msy.sylph.feature.reader.ReaderSettingsStore
 import com.msy.sylph.playback.ListenHub
 import com.msy.sylph.playback.PlaybackHost
 import com.msy.sylph.playback.SpeechSettingsStore
 import com.msy.sylph.reader.epub.EpubLibrary
+import com.msy.sylph.reader.local.LocalMedia
 import com.msy.sylph.settings.AppearanceStore
 import com.msy.sylph.source.lnreader.LnReaderExtensions
+import com.msy.sylph.source.tachiyomi.TachiyomiExtensions
 import com.msy.sylph.tts.android.AndroidTtsEngine
 import com.msy.sylph.tts.api.FileTtsEngine
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,10 +52,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /** The app's object graph, wired by hand (small enough that a DI framework isn't needed yet). */
-class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Factory {
+class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonImageLoader.Factory {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val appearanceStore: AppearanceStore by lazy { AppearanceStore(this) }
@@ -65,6 +78,7 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         LibraryRepository(
             database, EpubLibrary(this), java.io.File(filesDir, "covers"), webLibrary,
             incognito = { modes.incognito.value },
+            local = localMedia,
         )
     }
     val listening: ListeningSession by lazy { ListeningSession(this, library, listenHub, speechSettings, appScope) }
@@ -89,6 +103,24 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
+    }
+    /** Audiobooks' player; read-aloud stops when one plays. */
+    override val audiobooks: Audiobooks by lazy { Audiobooks(this, library, appScope, beforePlay = { listening.stop() }) }
+
+    /** Comics, PDFs, audiobooks and videos from the phone. */
+    val localMedia: LocalMedia by lazy { LocalMedia(this) }
+    val pageSettings: PageReaderSettings by lazy { PageReaderSettings(this) }
+
+    /** Pictures for the page reader: comic archives and PDFs here, web pages through [http]. */
+    val pageImages: PageImages by lazy {
+        PageImages { page, width ->
+            if (page.imageUrl.startsWith(TachiyomiNovels.IMAGE)) return@PageImages decodePage(tachiyomiNovels.image(page.imageUrl), width)
+            localMedia.pageBitmap(page.imageUrl, width) ?: withContext(Dispatchers.IO) {
+                val url = page.imageUrl.toHttpUrlOrNull() ?: return@withContext null
+                val request = Request.Builder().url(url).apply { page.headers.forEach { (k, v) -> header(k, v) } }.build()
+                http.newCall(request).execute().use { r -> if (r.isSuccessful) decodePage(r.body.bytes(), width) else throw IOException("The site answered ${r.code}") }
+            }
+        }
     }
     val browse: Browse by lazy { Browse(this, catalogues, library, http, appScope) }
 
@@ -121,14 +153,18 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         }
     }
     private val pluginNovels: PluginNovels by lazy { PluginNovels({ extensions }, sourcesHttp, userAgent = { webUserAgent }) }
+    /** Mihon extensions (comics), installed privately. */
+    val tachiyomi: TachiyomiExtensions by lazy { TachiyomiExtensions(this, sourcesHttp, userAgent = { webUserAgent }) }
+    val tachiyomiNovels: TachiyomiNovels by lazy { TachiyomiNovels(tachiyomi) }
+
     private val webLibrary: WebLibrary by lazy {
         WebLibrary(
-            java.io.File(filesDir, "web"), java.io.File(filesDir, "web-chapters"), pluginNovels, appScope,
+            java.io.File(filesDir, "web"), java.io.File(filesDir, "web-chapters"), OnlineSources(pluginNovels, tachiyomiNovels), appScope,
             downloadedOnly = { modes.downloadedOnly.value },
         )
     }
     val sourcePrefs: SourcePreferences by lazy { SourcePreferences(this) }
-    val webNovels: WebNovels by lazy { WebNovels(extensions, pluginNovels, library, appScope, userAgent = { webUserAgent }) }
+    val webNovels: WebNovels by lazy { WebNovels(extensions, pluginNovels, library, appScope, userAgent = { webUserAgent }, tachiyomi = tachiyomiNovels) }
 
     /** Covers from catalogues load through [http], so they get the same sign-in. */
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
@@ -175,6 +211,7 @@ class SylphApplication : Application(), PlaybackHost, SingletonImageLoader.Facto
         appScope.launch {
             library.syncImportedFiles()
             runCatching { library.backfillOnlineInfo() }
+            withContext(Dispatchers.IO) { runCatching { tachiyomi.loadInstalled() } }
         }
         // A copy of every imported book goes to the storage folder, if one is chosen.
         library.onImported = { key, title -> storage.copyBook(java.io.File(key), title) }

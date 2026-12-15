@@ -2,12 +2,15 @@ package com.msy.sylph.feature.library
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.msy.sylph.core.model.Shelf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Display options of the library and book details pages. */
 data class LibraryPrefs(
+    /** Which library is shown: novels, comics or anime (the Library tab's switcher). */
+    val shelf: Shelf = Shelf.NOVELS,
     /** Unread chapter count on each cover. */
     val showUnreadBadge: Boolean = true,
     /** Downloaded chapter count on web novels' covers. */
@@ -76,6 +79,7 @@ class LibraryPreferences(context: Context) {
         val next = transform(_prefs.value)
         _prefs.value = next
         prefs.edit()
+            .putString("shelf", next.shelf.name)
             .putBoolean("showUnreadBadge", next.showUnreadBadge)
             .putBoolean("showDownloadBadge", next.showDownloadBadge)
             .putBoolean("showLocalBadge", next.showLocalBadge)
@@ -108,6 +112,7 @@ class LibraryPreferences(context: Context) {
     private fun read(): LibraryPrefs {
         val d = LibraryPrefs()
         return LibraryPrefs(
+            shelf = prefs.enum("shelf", d.shelf),
             showUnreadBadge = prefs.getBoolean("showUnreadBadge", d.showUnreadBadge),
             showDownloadBadge = prefs.getBoolean("showDownloadBadge", d.showDownloadBadge),
             showLocalBadge = prefs.getBoolean("showLocalBadge", d.showLocalBadge),

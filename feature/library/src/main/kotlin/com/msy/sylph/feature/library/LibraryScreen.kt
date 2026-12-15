@@ -77,6 +77,7 @@ import com.msy.sylph.core.data.Category
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ReadingModes
+import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
@@ -156,6 +157,10 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
         viewModelScope.launch { repo.setBookCategories(keys, categoryIds) }
     }
 
+    fun moveTo(keys: Collection<String>, shelf: Shelf) {
+        viewModelScope.launch { repo.moveTo(keys, shelf) }
+    }
+
     fun setRead(keys: Collection<String>, read: Boolean) {
         viewModelScope.launch {
             val byKey = books.value.orEmpty().associateBy { it.key }
@@ -208,6 +213,7 @@ fun LibraryScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showCategories by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
+    var showShelves by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val selecting = selection.isNotEmpty()
     BackHandler(enabled = selecting) { selection = emptySet() }
@@ -219,7 +225,7 @@ fun LibraryScreen(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         vm.import(uris)
     }
-    val import = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }
+    val import = { picker.launch(IMPORT_TYPES) }
 
     LaunchedEffect(ui.message) {
         ui.message?.let {
@@ -228,7 +234,8 @@ fun LibraryScreen(
         }
     }
 
-    val list = books
+    // The library chosen with the Library tab's switcher.
+    val list = books?.filter { it.shelf == prefs.shelf }
     val filtering = prefs.filtering(downloadedOnly)
     val shown = remember(list, prefs, downloadedOnly, query) {
         list.orEmpty().filteredBy(prefs, downloadedOnly).matching(query).sortedFor(prefs.sort, prefs.sortAscending, prefs.randomSeed)
@@ -280,7 +287,7 @@ fun LibraryScreen(
             else -> TopAppBar(
                 title = {
                     Column {
-                        Text("Library")
+                        Text(prefs.shelf.label)
                         // Tabs hidden: which one this is.
                         if (!prefs.showCategoryTabs && tabs.size > 1 && currentTab != null) {
                             Text(
@@ -333,7 +340,7 @@ fun LibraryScreen(
         Box(Modifier.fillMaxSize()) {
             when {
                 list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                list.isEmpty() -> EmptyLibrary(importing = ui.importing, onImport = import)
+                list.isEmpty() -> EmptyLibrary(prefs.shelf, importing = ui.importing, onImport = import)
                 else -> HorizontalPager(pager, modifier = Modifier.fillMaxSize(), key = { tabs.getOrNull(it)?.id ?: "none" }) { page ->
                     val tab = tabs.getOrNull(page) ?: return@HorizontalPager
                     val continueBook = if (prefs.showContinueCard && !selecting && query.isBlank()) {
@@ -405,6 +412,7 @@ fun LibraryScreen(
             if (selecting) {
                 SelectionBar(
                     onMove = { showMove = true },
+                    onMoveShelf = { showShelves = true },
                     onMarkRead = {
                         vm.setRead(selection, true)
                         selection = emptySet()
@@ -426,7 +434,7 @@ fun LibraryScreen(
                             Icon(SylphIcons.Add, contentDescription = null)
                         }
                     },
-                    text = { Text(if (ui.importing) "Adding…" else "Add EPUBs") },
+                    text = { Text(if (ui.importing) "Adding…" else "Add files") },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
                 )
             }
@@ -464,6 +472,26 @@ fun LibraryScreen(
                 selection = emptySet()
             },
             onDismiss = { showMove = false },
+        )
+    }
+
+    if (showShelves) {
+        AlertDialog(
+            onDismissRequest = { showShelves = false },
+            title = { Text("Move to library") },
+            text = {
+                Column {
+                    for (shelf in Shelf.entries) {
+                        RadioRow(shelf.label, shelf == prefs.shelf) {
+                            if (shelf != prefs.shelf) vm.moveTo(selection, shelf)
+                            showShelves = false
+                            selection = emptySet()
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showShelves = false }) { Text("Cancel") } },
         )
     }
 
@@ -511,6 +539,7 @@ private fun LibrarySearchField(value: String, onChange: (String) -> Unit) {
 @Composable
 private fun SelectionBar(
     onMove: () -> Unit,
+    onMoveShelf: () -> Unit,
     onMarkRead: () -> Unit,
     onMarkUnread: () -> Unit,
     onDelete: () -> Unit,
@@ -524,6 +553,7 @@ private fun SelectionBar(
     ) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             BarAction(SylphIcons.Label, "Category", onMove)
+            BarAction(SylphIcons.SwapHoriz, "Library", onMoveShelf)
             BarAction(SylphIcons.DoneAll, "Mark read", onMarkRead)
             BarAction(SylphIcons.MarkUnread, "Mark unread", onMarkUnread)
             BarAction(SylphIcons.Delete, "Remove", onDelete)
@@ -551,16 +581,20 @@ internal fun CheckRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun EmptyLibrary(importing: Boolean, onImport: () -> Unit) {
+private fun EmptyLibrary(shelf: Shelf, importing: Boolean, onImport: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         SylphLogo(Modifier.size(112.dp), showBadge = true)
-        Text("Your library is empty", style = MaterialTheme.typography.headlineSmall)
+        Text("No ${shelf.label.lowercase()} yet", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "Add EPUB files from your device. You can pick several at once.",
+            when (shelf) {
+                Shelf.NOVELS -> "Add EPUB and PDF books or audiobooks (M4B, MP3) from your device, or add web novels in Browse."
+                Shelf.COMICS -> "Add comics (CBZ, CBR) from your device, or add series from Mihon sources in Browse."
+                Shelf.ANIME -> "Add videos (MKV, MP4, WebM) from your device, or add series from Aniyomi sources in Browse."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -568,7 +602,7 @@ private fun EmptyLibrary(importing: Boolean, onImport: () -> Unit) {
         Button(onClick = onImport, enabled = !importing) {
             Icon(SylphIcons.Add, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (importing) "Adding…" else "Add EPUBs")
+            Text(if (importing) "Adding…" else "Add files")
         }
     }
 }
@@ -613,3 +647,10 @@ internal fun progressLabel(book: LibraryBook): String =
     } else {
         "${book.chapterCount} chapters"
     }
+
+/** Types the "Add files" picker offers (some apps label CBZ, M4B or MKV files octet-stream). */
+private val IMPORT_TYPES = arrayOf(
+    "application/epub+zip", "application/pdf", "application/zip", "application/x-cbz", "application/vnd.comicbook+zip",
+    "application/x-cbr", "application/vnd.comicbook-rar", "application/x-rar-compressed", "application/vnd.rar",
+    "audio/*", "video/*", "application/octet-stream",
+)

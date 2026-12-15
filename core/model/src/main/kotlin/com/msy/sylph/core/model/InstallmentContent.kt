@@ -36,18 +36,30 @@ data class TextBlock(
     enum class Kind { HEADING, PARAGRAPH, QUOTE, SEPARATOR, IMAGE_CAPTION }
 }
 
+/**
+ * One picture of a [InstallmentContent.Pages]. [imageUrl] is a web address, or one of Sylph's
+ * own: `archive:<file>!<entry>` (an image in a CBZ / CBR), `pdf:<file>#<page>` (a PDF page),
+ * or `source:<id>#<page url>` (a page whose image a source's extension finds); [headers] go
+ * with web requests.
+ */
 data class Page(
     val index: Int,
     val imageUrl: String,
     val headers: Map<String, String> = emptyMap(),
 )
 
+/**
+ * Something to play: a file or web address. [startMs] / [endMs] clip it, for an
+ * audiobook's chapter inside one file.
+ */
 data class Stream(
     val url: String,
     val label: String,
     val quality: Int? = null,
     val mimeType: String? = null,
     val headers: Map<String, String> = emptyMap(),
+    val startMs: Long? = null,
+    val endMs: Long? = null,
 )
 
 data class SubtitleTrack(

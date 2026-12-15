@@ -64,6 +64,9 @@ interface BookDao {
     @Query("UPDATE books SET customCoverPath = :path WHERE `key` = :key")
     suspend fun setCustomCover(key: String, path: String?)
 
+    @Query("UPDATE books SET kind = :kind WHERE `key` IN (:keys)")
+    suspend fun setKind(keys: List<String>, kind: String)
+
     @Query("UPDATE books SET status = :status WHERE `key` = :key")
     suspend fun setStatus(key: String, status: String?)
 
@@ -105,7 +108,7 @@ interface ProgressDao {
 interface HistoryDao {
     @Query(
         """
-        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount
+        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount, b.kind AS kind
         FROM history h JOIN books b ON b.`key` = h.bookKey
         ORDER BY h.visitedAt DESC LIMIT :limit
         """,
@@ -115,7 +118,7 @@ interface HistoryDao {
     /** The latest visit of each book, newest first (History shows one row per book). */
     @Query(
         """
-        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount
+        SELECT h.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.chapterCount AS chapterCount, b.kind AS kind
         FROM history h JOIN books b ON b.`key` = h.bookKey
         WHERE h.visitedAt = (SELECT MAX(h2.visitedAt) FROM history h2 WHERE h2.bookKey = h.bookKey)
         ORDER BY h.visitedAt DESC

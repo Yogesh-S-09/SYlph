@@ -40,6 +40,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.data.HistoryItem
 import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.core.data.VisitMode
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
@@ -75,9 +76,12 @@ class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
 fun HistoryScreen(
     repo: LibraryRepository,
     onOpen: (bookKey: String, chapterIndex: Int) -> Unit,
+    /** The library chosen with the Library tab's switcher: only its books' history shows. */
+    shelf: Shelf = Shelf.NOVELS,
 ) {
     val vm: HistoryViewModel = viewModel { HistoryViewModel(repo) }
-    val items by vm.items.collectAsStateWithLifecycle()
+    val all by vm.items.collectAsStateWithLifecycle()
+    val items = all?.filter { Shelf.of(it.kind) == shelf }
     var confirmClear by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf<HistoryItem?>(null) }
     val context = LocalContext.current
@@ -188,13 +192,21 @@ private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onR
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Icon(
-                    if (item.mode == VisitMode.LISTEN) SylphIcons.Listen else SylphIcons.Read,
+                    when (item.mode) {
+                        VisitMode.LISTEN -> SylphIcons.Listen
+                        VisitMode.WATCH -> SylphIcons.Play
+                        VisitMode.READ -> SylphIcons.Read
+                    },
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(14.dp),
                 )
                 Text(
-                    (if (item.mode == VisitMode.LISTEN) "Listened" else "Read") + " · $time",
+                    when (item.mode) {
+                        VisitMode.LISTEN -> "Listened"
+                        VisitMode.WATCH -> "Watched"
+                        VisitMode.READ -> "Read"
+                    } + " · $time",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

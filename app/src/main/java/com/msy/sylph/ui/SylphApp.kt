@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -40,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,8 +61,14 @@ import com.msy.sylph.about.LicensesScreen
 import com.msy.sylph.about.PrivacyPolicyScreen
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.MediaKind
+import com.msy.sylph.core.model.PageBook
+import com.msy.sylph.core.model.Shelf
+import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.core.model.playback.PlaybackStatus
 import com.msy.sylph.feature.browse.BrowseScreen
+import com.msy.sylph.feature.browse.ComicEntryScreen
+import com.msy.sylph.feature.browse.ComicSourceScreen
 import com.msy.sylph.feature.browse.FeedScreen
 import com.msy.sylph.feature.browse.GlobalSearchScreen
 import com.msy.sylph.feature.browse.MigrateSourceScreen
@@ -69,6 +81,10 @@ import com.msy.sylph.feature.library.BookDetailsScreen
 import com.msy.sylph.feature.library.CategoriesScreen
 import com.msy.sylph.feature.library.HistoryScreen
 import com.msy.sylph.feature.library.LibraryScreen
+import com.msy.sylph.feature.manga.PageReaderScreen
+import com.msy.sylph.feature.player.AudiobookScreen
+import com.msy.sylph.feature.player.AudiobookState
+import com.msy.sylph.feature.player.VideoPlayerScreen
 import com.msy.sylph.feature.reader.BackgroundListeningPrompt
 import com.msy.sylph.feature.reader.ReaderScreen
 import com.msy.sylph.feature.reader.SpeechSettingsScreen
@@ -121,6 +137,14 @@ private data class GlobalSearch(val query: String, val migrateFrom: String? = nu
     override fun toString() = "GlobalSearch($nonce)"
 }
 
+/** A Mihon source's series. */
+private data class ComicSource(val sourceId: Long, val latest: Boolean = false)
+
+/** A series at a Mihon source, before it is in the library. */
+private data class ComicEntry(val sourceId: Long, val url: String, val title: String, val cover: String?, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "ComicEntry($nonce)"
+}
+
 /** Browse › Migrate › a source (null: the EPUB files). */
 private data class MigrateSource(val sourceId: String?)
 
@@ -171,6 +195,9 @@ private fun encodeRoute(route: Any): String? {
         is GlobalSearch -> JSONObject().put("r", "search").put("q", route.query).put("nonce", route.nonce)
             .apply { route.migrateFrom?.let { put("from", it) } }
         is MigrateSource -> JSONObject().put("r", "migrate").apply { route.sourceId?.let { put("id", it) } }
+        is ComicSource -> JSONObject().put("r", "comics").put("id", route.sourceId).put("latest", route.latest)
+        is ComicEntry -> JSONObject().put("r", "comic").put("id", route.sourceId).put("url", route.url).put("title", route.title)
+            .put("nonce", route.nonce).apply { route.cover?.takeIf { it.length < 2048 }?.let { put("cover", it) } }
         is WebNovel -> JSONObject().put("r", "novel").put("source", route.sourceId).put("path", route.path)
             .put("name", route.name).put("nonce", route.nonce)
             // Inline (data:) covers can be large; the page shows the novel's own once it loads.
@@ -196,11 +223,27 @@ private fun decodeRoute(saved: String): Any? = runCatching {
         "source" -> WebSource(o.getString("id"), o.optBoolean("latest"))
         "search" -> GlobalSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
         "migrate" -> MigrateSource(o.optString("id").ifEmpty { null })
+        "comics" -> ComicSource(o.getLong("id"), o.optBoolean("latest"))
+        "comic" -> ComicEntry(o.getLong("id"), o.getString("url"), o.optString("title"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
         "novel" -> WebNovel(o.getString("source"), o.getString("path"), o.getString("name"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
         "web" -> WebPage(o.getString("url"), o.getString("title"), o.getLong("nonce"))
         else -> null
     }
 }.getOrNull()
+
+/** How a book is opened. */
+private enum class Opened { TEXT, PAGES, VIDEO, AUDIO }
+
+private suspend fun openedAs(app: SylphApplication, key: String): Opened = app.library.open(key).fold(
+    { book ->
+        when (book) {
+            is PageBook -> Opened.PAGES
+            is StreamBook -> if (book.entry.kind == MediaKind.AUDIOBOOK) Opened.AUDIO else Opened.VIDEO
+            else -> Opened.TEXT
+        }
+    },
+    { Opened.TEXT },
+)
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     LIBRARY("Library", SylphIcons.Library),
@@ -288,16 +331,32 @@ fun SylphApp(
                 )
             }
             entry<Reader> { key ->
-                ReaderScreen(
-                    repo = app.library,
-                    session = app.listening,
-                    settingsStore = app.readerSettings,
-                    bookKey = key.bookKey,
-                    chapter = key.chapter,
-                    onBack = { backStack.removeLastOrNull() },
-                    block = key.block,
-                    char = key.char,
-                )
+                // What opens the book depends on what it is: text, pages, or something to play.
+                val opened by produceState<Opened?>(null, key.bookKey) { value = openedAs(app, key.bookKey) }
+                when (opened) {
+                    null -> Box(Modifier.fillMaxSize())
+                    Opened.VIDEO -> VideoPlayerScreen(app.library, key.bookKey, key.chapter, onBack = { backStack.removeLastOrNull() })
+                    Opened.AUDIO -> AudiobookScreen(app.audiobooks, key.bookKey, key.chapter, onBack = { backStack.removeLastOrNull() })
+                    Opened.PAGES -> PageReaderScreen(
+                        repo = app.library,
+                        settings = app.pageSettings,
+                        images = app.pageImages,
+                        bookKey = key.bookKey,
+                        chapter = key.chapter,
+                        onBack = { backStack.removeLastOrNull() },
+                        page = key.block,
+                    )
+                    else -> ReaderScreen(
+                        repo = app.library,
+                        session = app.listening,
+                        settingsStore = app.readerSettings,
+                        bookKey = key.bookKey,
+                        chapter = key.chapter,
+                        onBack = { backStack.removeLastOrNull() },
+                        block = key.block,
+                        char = key.char,
+                    )
+                }
             }
             entry<AppearanceRoute> {
                 SubScreen("Appearance", onBack = { backStack.removeLastOrNull() }) {
@@ -381,6 +440,29 @@ fun SylphApp(
                     },
                 )
             }
+            entry<ComicSource> { key ->
+                val keys by app.webNovels.libraryKeys.collectAsStateWithLifecycle(emptySet())
+                ComicSourceScreen(
+                    novels = app.tachiyomiNovels,
+                    libraryKeys = keys,
+                    sourceId = key.sourceId,
+                    latest = key.latest,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpen = { url, title, cover -> push(ComicEntry(key.sourceId, url, title, cover)) },
+                )
+            }
+            entry<ComicEntry> { key ->
+                ComicEntryScreen(
+                    web = app.webNovels,
+                    novels = app.tachiyomiNovels,
+                    sourceId = key.sourceId,
+                    url = key.url,
+                    title = key.title,
+                    cover = key.cover,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpenBook = { push(Details(it)) },
+                )
+            }
             entry<MigrateSource> { key ->
                 MigrateSourceScreen(
                     web = app.webNovels,
@@ -431,10 +513,22 @@ private fun HomeScreen(
 ) {
     var tab by rememberSaveable { mutableStateOf(Tab.LIBRARY) }
     val listen by app.listening.state.collectAsStateWithLifecycle()
+    val libraryPrefs by app.libraryPrefs.values.collectAsStateWithLifecycle()
+    val audiobook by app.audiobooks.state.collectAsStateWithLifecycle()
+    val shelf = libraryPrefs.shelf
+    var switching by remember { mutableStateOf(false) }
 
     Scaffold(
         bottomBar = {
             Column {
+                if (audiobook.active && !listen.isActive) {
+                    AudiobookBar(
+                        audiobook,
+                        onOpen = { audiobook.key?.let { push(Reader(it, null)) } },
+                        onTogglePause = app.audiobooks::toggle,
+                        onStop = app.audiobooks::stop,
+                    )
+                }
                 if (listen.isActive) {
                     MiniPlayer(
                         listen,
@@ -445,11 +539,36 @@ private fun HomeScreen(
                 }
                 NavigationBar {
                     Tab.entries.forEach { dest ->
+                        val library = dest == Tab.LIBRARY
                         NavigationBarItem(
                             selected = tab == dest,
-                            onClick = { tab = dest },
-                            icon = { Icon(dest.icon, contentDescription = null) },
-                            label = { Text(dest.label) },
+                            // Like Mihon forks: Library again switches between novels, comics and anime.
+                            onClick = { if (library && tab == Tab.LIBRARY) switching = true else tab = dest },
+                            icon = {
+                                Box {
+                                    Icon(dest.icon, contentDescription = null)
+                                    if (library) {
+                                        DropdownMenu(expanded = switching, onDismissRequest = { switching = false }) {
+                                            for (s in Shelf.entries) {
+                                                DropdownMenuItem(
+                                                    text = { Text(s.label) },
+                                                    leadingIcon = { if (s == shelf) Icon(SylphIcons.Check, contentDescription = null) },
+                                                    onClick = {
+                                                        switching = false
+                                                        app.libraryPrefs.update { it.copy(shelf = s) }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            label = { Text(if (library) shelf.label else dest.label) },
+                            modifier = if (library) {
+                                Modifier.semantics { onClick(label = "Switch library") { switching = true; true } }
+                            } else {
+                                Modifier
+                            },
                         )
                     }
                 }
@@ -465,7 +584,7 @@ private fun HomeScreen(
                     onOpenBook = { push(Details(it)) },
                     onContinue = { push(Reader(it, null)) },
                 )
-                Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) })
+                Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) }, shelf = shelf)
                 Tab.BROWSE -> BrowseScreen(
                     app.browse,
                     app.webNovels,
@@ -474,6 +593,9 @@ private fun HomeScreen(
                     onOpenSource = { id, latest -> push(WebSource(id, latest)) },
                     onGlobalSearch = { push(GlobalSearch("")) },
                     onMigrateSource = { push(MigrateSource(it)) },
+                    shelf = shelf,
+                    comics = app.tachiyomi,
+                    onOpenComicSource = { id, latest -> push(ComicSource(id, latest)) },
                 )
                 Tab.MORE -> MoreScreen(
                     modes = app.modes,
@@ -498,6 +620,27 @@ private fun ModeBanner(text: String, color: Color, onColor: Color) {
         textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().background(color).padding(vertical = 3.dp),
     )
+}
+
+@Composable
+private fun AudiobookBar(state: AudiobookState, onOpen: () -> Unit, onTogglePause: () -> Unit, onStop: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BookCover(state.coverUrl?.let { Uri.parse(it).path }, state.title, Modifier.width(32.dp).aspectRatio(1f), corner = 4.dp)
+            Column(Modifier.weight(1f)) {
+                Text(state.chapters.getOrNull(state.chapter)?.title.orEmpty(), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(state.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onTogglePause) {
+                Icon(if (state.playing) SylphIcons.Pause else SylphIcons.Play, contentDescription = if (state.playing) "Pause" else "Play")
+            }
+            IconButton(onClick = onStop) { Icon(SylphIcons.Close, contentDescription = "Stop the audiobook") }
+        }
+    }
 }
 
 @Composable

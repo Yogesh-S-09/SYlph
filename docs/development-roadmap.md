@@ -94,22 +94,28 @@ Online novels, read and listened to like EPUBs.
 - [ ] Later: an Updates list and automatic update checks (WorkManager), sign-in for sources
       that need an account, global search over OPDS catalogues
 
-## Phase 5 — Manga (0.5, 4–6 weeks)
+## Done — Phase 5: Comics, and local audio and video (0.5)
 In the spirit of Mihon / TachiyomiSY.
-- [ ] **Library switcher:** press *Library* again to choose **Novels · Manga · Anime**;
-      Library, History and Browse follow the choice (Updates per kind)
-- [ ] `reader/manga`: paged (left-to-right, right-to-left, vertical), long strip / webtoon,
-      zoom, double pages, crop borders, tap zones shared with the novel reader, preloading
-- [ ] Local manga: folders, CBZ / ZIP, CBR, EPUB comics
+- [x] **Library switcher:** press *Library* again to choose **Novels · Comics · Anime**;
+      Library, History, Browse and Migrate follow; books can be moved between libraries
+- [x] `feature/manga`: paged (right-to-left, left-to-right, vertical) and long strip, pinch and
+      double-tap zoom, tap zones, preloading, reading mode per book and default per kind
+- [x] Local files (`reader/local`): CBZ / ZIP and CBR (repacked as CBZ), PDF (PdfRenderer),
+      audiobooks (M4B / M4A chapters from Nero `chpl` or the QuickTime chapter track, MP3) and
+      videos (MKV, MP4, WebM, AVI, MOV, TS); large files are linked, not copied
+- [x] `feature/player`: Media3 video player (tracks, subtitles, speed, swipes, PiP, resume,
+      next episode, *open in* another player) and an audiobook service with its notification
+- [x] Mihon extensions (`source/tachiyomi`): Mihon's own source API and network helpers
+      (Apache-2.0) so extension library 1.4–1.7 APKs run unchanged; private install with the
+      repository's signing key checked; repositories in both index formats (`index.json`,
+      `index.min.json`); browse, search, series pages, library, page reader
+- [ ] Mihon extension settings screens, filters, global search and migration for comics
 - [ ] Comics from your own server: Komga, Kavita, Suwayomi (OPDS + page streaming, OPDS-PSE)
-- [ ] MangaDex as a built-in source
-- [ ] Mihon extensions: load extension APKs built for Mihon (`tachiyomi.extension`) through
-      a compatibility layer for their source / network APIs; extension preferences;
-      repositories added by the user
 - [ ] Chapter downloads, read markers, "mark previous as read", per-series reading mode
 - [ ] SY-style extras: merged entries, saved searches, reading-mode defaults per source
 
-## Phase 6 — Anime (0.6, 4–6 weeks)
+## Phase 6 — Anime sources (0.6, 4–6 weeks)
+Local videos and the player arrived in 0.5.
 In the spirit of Aniyomi forks such as Anikku and Animetail.
 - [ ] Player on Media3 ExoPlayer: HLS (m3u8), DASH and progressive streams, request
       headers, quality / audio / subtitle tracks (SRT, VTT, embedded), speed, gestures for
