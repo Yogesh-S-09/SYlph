@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,12 +41,14 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,10 +71,12 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -84,6 +89,7 @@ import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.MediaKind
 import com.msy.sylph.core.model.Page
 import com.msy.sylph.core.model.PageBook
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,6 +122,26 @@ class PageReaderSettings(context: Context) {
         prefs.edit().putString("mode:$key", mode.name).apply()
     }
 
+    /** The book has a reading mode of its own (chosen, or found to be a webtoon). */
+    fun hasModeFor(key: String) = prefs.contains("mode:$key")
+
+    /**
+     * TachiyomiSY's "auto webtoon mode": manhwa, manhua and webtoons (by their genres, or pages
+     * far taller than wide) open as a long strip unless a mode was chosen for them.
+     */
+    var autoWebtoon: Boolean
+        get() = prefs.getBoolean("autoWebtoon", true)
+        set(value) {
+            prefs.edit().putBoolean("autoWebtoon", value).apply()
+        }
+
+    companion object {
+        private val WEBTOON_GENRES = listOf("long strip", "webtoon", "manhwa", "manhua")
+
+        /** Whether [genres] say the series is read as a long strip. */
+        fun looksLikeWebtoon(genres: List<String>) = genres.any { g -> WEBTOON_GENRES.any { g.contains(it, ignoreCase = true) } }
+    }
+
     fun setDefault(kind: MediaKind, mode: PageMode) {
         prefs.edit().putString("default:${kind.name}", mode.name).apply()
     }
@@ -140,6 +166,11 @@ class PageReaderViewModel(
         val startPage: Int = 0,
         /** The page shown now. */
         val page: Int = 0,
+        /** Manhwa and webtoons open as a long strip. */
+        val autoWebtoon: Boolean = true,
+        /** A page the slider asked for; [jumpId] changes with each request. */
+        val jumpTo: Int = 0,
+        val jumpId: Int = 0,
         val error: String? = null,
         val mode: PageMode = PageMode.RIGHT_TO_LEFT,
     )
@@ -165,8 +196,13 @@ class PageReaderViewModel(
             val saved = repo.progress(key)
             val chapter = (startChapter ?: saved?.chapterIndex ?: 0).coerceIn(0, (pages.installments.size - 1).coerceAtLeast(0))
             val page = startPage ?: saved?.takeIf { it.chapterIndex == chapter }?.blockIndex ?: 0
+            val mode = if (!settings.hasModeFor(key) && settings.autoWebtoon && PageReaderSettings.looksLikeWebtoon(pages.entry.genres)) {
+                PageMode.WEBTOON
+            } else {
+                settings.modeFor(key, kind)
+            }
             _state.update {
-                it.copy(title = pages.entry.title, kind = kind, chapters = pages.installments, mode = settings.modeFor(key, kind))
+                it.copy(title = pages.entry.title, kind = kind, chapters = pages.installments, mode = mode, autoWebtoon = settings.autoWebtoon)
             }
             load(chapter, page)
         }
@@ -177,7 +213,8 @@ class PageReaderViewModel(
         val book = book ?: return
         val installment = book.installments.getOrNull(chapter) ?: return
         loading?.cancel()
-        _state.update { it.copy(chapter = chapter, pages = null, error = null) }
+        // A slider jump belongs to the chapter it was made in.
+        _state.update { it.copy(chapter = chapter, pages = null, error = null, jumpTo = 0, jumpId = 0) }
         loading = viewModelScope.launch {
             book.pages(installment)
                 .onSuccess { content ->
@@ -191,6 +228,21 @@ class PageReaderViewModel(
     }
 
     /** The page now shown: saved as where reading continues; the last page marks the chapter read. */
+    /** A page far taller than wide: a webtoon, read as a long strip unless a mode was chosen. */
+    fun pageIsTall() {
+        if (_state.value.mode == PageMode.WEBTOON || settings.hasModeFor(key) || !settings.autoWebtoon) return
+        settings.setMode(key, PageMode.WEBTOON)
+        _state.update { it.copy(mode = PageMode.WEBTOON) }
+    }
+
+    fun setAutoWebtoon(on: Boolean) {
+        settings.autoWebtoon = on
+        _state.update { it.copy(autoWebtoon = on) }
+    }
+
+    /** Goes to [page] of this chapter (the slider). */
+    fun jump(page: Int) = _state.update { it.copy(jumpTo = page, jumpId = it.jumpId + 1) }
+
     fun onPage(page: Int) {
         val s = _state.value
         val count = s.pages?.size ?: return
@@ -283,6 +335,7 @@ fun PageReaderScreen(
                         onNextChapter = { if (hasNext) vm.load(state.chapter + 1) },
                         onPreviousChapter = { if (hasPrevious) vm.load(state.chapter - 1, -1) },
                         hasNext = hasNext,
+                        onTall = vm::pageIsTall,
                     )
                 }
             }
@@ -315,6 +368,14 @@ fun PageReaderScreen(
                                 )
                             }
                             DropdownMenuItem(
+                                text = { Text("Long strip for manhwa and webtoons") },
+                                leadingIcon = { if (state.autoWebtoon) Icon(SylphIcons.Check, contentDescription = null) },
+                                onClick = {
+                                    menu = false
+                                    vm.setAutoWebtoon(!state.autoWebtoon)
+                                },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Use for every ${if (state.kind == MediaKind.MANGA) "comic" else "PDF"}") },
                                 onClick = {
                                     menu = false
@@ -329,21 +390,48 @@ fun PageReaderScreen(
         }
         AnimatedVisibility(controls && state.pages != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomCenter)) {
             Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
-                Row(
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { vm.load(state.chapter - 1) }, enabled = state.chapter > 0) {
-                        Icon(SylphIcons.SkipPrevious, contentDescription = "Previous chapter")
+                // As TachiyomiSY: previous chapter, the page slider between page numbers, next chapter.
+                val count = state.pages?.size ?: 0
+                var dragging by remember { mutableStateOf<Float?>(null) }
+                val rtl = state.mode == PageMode.RIGHT_TO_LEFT
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    if (state.chapters.size > 1) {
+                        Text(
+                            "Chapter ${state.chapter + 1} of ${state.chapters.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    Text(
-                        "Page ${state.page + 1} of ${state.pages?.size ?: 0}" + if (state.chapters.size > 1) " · Chapter ${state.chapter + 1} of ${state.chapters.size}" else "",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                    )
-                    IconButton(onClick = { vm.load(state.chapter + 1) }, enabled = state.chapter < state.chapters.lastIndex) {
-                        Icon(SylphIcons.SkipNext, contentDescription = "Next chapter")
+                    // Right to left reads from the right: the whole bar is laid out that way, as in Mihon.
+                    CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { vm.load(state.chapter - 1) }, enabled = state.chapter > 0) {
+                            Icon(if (rtl) SylphIcons.SkipNext else SylphIcons.SkipPrevious, contentDescription = "Previous chapter")
+                        }
+                        val shown = ((dragging ?: state.page.toFloat()).roundToInt() + 1).coerceIn(1, count.coerceAtLeast(1))
+                        Text("$shown", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 4.dp))
+                        if (count > 1) {
+                            Slider(
+                                value = dragging ?: state.page.toFloat(),
+                                onValueChange = { dragging = it },
+                                onValueChangeFinished = {
+                                    dragging?.let { vm.jump(it.roundToInt()) }
+                                    dragging = null
+                                },
+                                valueRange = 0f..(count - 1).toFloat(),
+                                steps = (count - 2).coerceIn(0, 200),
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        Text("$count", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 4.dp))
+                        IconButton(onClick = { vm.load(state.chapter + 1) }, enabled = state.chapter < state.chapters.lastIndex) {
+                            Icon(if (rtl) SylphIcons.SkipPrevious else SylphIcons.SkipNext, contentDescription = "Next chapter")
+                        }
+                    }
                     }
                 }
             }
@@ -364,9 +452,11 @@ private fun Paged(
     onNextChapter: () -> Unit,
     onPreviousChapter: () -> Unit,
     hasNext: Boolean,
+    onTall: () -> Unit = {},
 ) {
     // One more page at the end: the chapter's end, with the way to the next one.
     val pager = rememberPagerState(initialPage = state.startPage) { pages.size + 1 }
+    LaunchedEffect(state.jumpId) { if (state.jumpId > 0) pager.scrollToPage(state.jumpTo.coerceIn(0, pages.size)) }
     val scope = rememberCoroutineScope()
     var zoomed by remember { mutableStateOf(false) }
     LaunchedEffect(pager, pages) {
@@ -394,7 +484,7 @@ private fun Paged(
         if (index == pages.size) {
             ChapterEnd(hasNext, onNextChapter, onTap = { onTap(Zone.MENU) })
         } else {
-            ZoomablePage(pages[index], images, cache, onTap = tap, onZoom = { zoomed = it })
+            ZoomablePage(pages[index], images, cache, onTap = tap, onZoom = { zoomed = it }, onTall = onTall)
         }
     }
     if (state.mode == PageMode.VERTICAL) {
@@ -416,6 +506,7 @@ private fun Strip(
     hasNext: Boolean,
 ) {
     val list = rememberLazyListState(initialFirstVisibleItemIndex = state.startPage)
+    LaunchedEffect(state.jumpId) { if (state.jumpId > 0) list.scrollToItem(state.jumpTo.coerceIn(0, pages.size)) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(list, pages) {
         snapshotFlow { list.firstVisibleItemIndex }.distinctUntilChanged().collect { if (it < pages.size) onPage(it) }
@@ -478,7 +569,15 @@ private sealed interface PageLoad {
 }
 
 @Composable
-private fun ZoomablePage(page: Page, images: PageImages, cache: PageCache, onTap: (Offset, IntSize) -> Unit, onZoom: (Boolean) -> Unit) {
+private fun ZoomablePage(
+    page: Page,
+    images: PageImages,
+    cache: PageCache,
+    onTap: (Offset, IntSize) -> Unit,
+    onZoom: (Boolean) -> Unit,
+    /** The page is far taller than wide (a webtoon's strip). */
+    onTall: () -> Unit = {},
+) {
     var attempt by remember { mutableIntStateOf(0) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -529,17 +628,20 @@ private fun ZoomablePage(page: Page, images: PageImages, cache: PageCache, onTap
         when (val load = loadPage(page, images, cache, attempt)) {
             PageLoad.Loading -> CircularProgressIndicator()
             is PageLoad.Failed -> PageError(load.message) { attempt++ }
-            is PageLoad.Ready -> Image(
-                load.bitmap.asImageBitmap(),
-                contentDescription = "Page ${page.index + 1}",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                },
-            )
+            is PageLoad.Ready -> {
+                LaunchedEffect(load.bitmap) { if (load.bitmap.height > load.bitmap.width * TALL_PAGE) onTall() }
+                Image(
+                    load.bitmap.asImageBitmap(),
+                    contentDescription = "Page ${page.index + 1}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offset.x
+                        translationY = offset.y
+                    },
+                )
+            }
         }
     }
 }
@@ -591,5 +693,8 @@ private fun Message(text: String, onRetry: (() -> Unit)?, onBack: () -> Unit) {
 }
 
 private const val PRELOAD = 3
+
+/** A page this many times taller than wide is a webtoon's strip. */
+private const val TALL_PAGE = 2.5f
 private const val MAX_ZOOM = 5f
 private const val DOUBLE_TAP_ZOOM = 2.5f

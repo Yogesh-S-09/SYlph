@@ -46,17 +46,21 @@ import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
+import com.msy.sylph.core.model.Shelf
 
-/** The More tab, like Mihon's: a menu of settings and app pages. */
+/** The More tab, laid out as TachiyomiSY's: modes, app pages, then settings and help. */
 @Composable
 fun MoreScreen(
     modes: ReadingModes,
-    onAppearance: () -> Unit,
+    onDownloads: () -> Unit,
     onCategories: () -> Unit,
-    onSpeech: () -> Unit,
     onStatistics: () -> Unit,
     onData: () -> Unit,
+    onSettings: () -> Unit,
     onAbout: () -> Unit,
+    onHelp: () -> Unit,
+    /** Books downloading now, shown beside Download queue. */
+    downloading: Int = 0,
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Column(
@@ -76,12 +80,54 @@ fun MoreScreen(
         )
         SwitchRow(SylphIcons.Incognito, "Incognito mode", "Reading and listening leave no history or progress", incognito, modes::setIncognito)
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        MoreRow(SylphIcons.Palette, "Appearance", "Theme, dark mode, AMOLED", onAppearance)
+        MoreRow(
+            SylphIcons.Download,
+            "Download queue",
+            if (downloading > 0) "$downloading book${if (downloading == 1) "" else "s"} downloading" else "Chapters being downloaded",
+            onDownloads,
+        )
         MoreRow(SylphIcons.Label, "Categories", "Add, rename, reorder and delete library categories", onCategories)
-        MoreRow(SylphIcons.Listen, "Text-to-speech", "Engine, voice, rate, pitch, timer sound, pronunciation", onSpeech)
-        MoreRow(SylphIcons.Stats, "Statistics", "Time spent reading and listening", onStatistics)
+        MoreRow(SylphIcons.Stats, "Statistics", "Time spent reading, listening and watching", onStatistics)
         MoreRow(SylphIcons.Folder, "Data and storage", "Storage folder, backup and restore", onData)
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        MoreRow(SylphIcons.Settings, "Settings", "Appearance and text-to-speech", onSettings)
         MoreRow(SylphIcons.Info, "About", "Version, updates, licences, privacy", onAbout)
+        MoreRow(SylphIcons.Help, "Help", "How to use Sylph, on its website", onHelp)
+    }
+}
+
+/** More › Settings: the settings pages. */
+@Composable
+fun SettingsScreen(
+    onAppearance: () -> Unit,
+    onSpeech: () -> Unit,
+    /** Libraries in use, and turning one on or off. */
+    shelves: Set<Shelf> = Shelf.entries.toSet(),
+    onShelf: (Shelf, Boolean) -> Unit = { _, _ -> },
+) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        MoreRow(SylphIcons.Palette, "Appearance", "Theme, dark mode, AMOLED", onAppearance)
+        MoreRow(SylphIcons.Listen, "Text-to-speech", "Engine, voice, rate, pitch, timer sound, pronunciation", onSpeech)
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        Text(
+            "Libraries",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+        )
+        for (shelf in Shelf.entries) {
+            val on = shelf in shelves
+            SwitchRow(
+                SylphIcons.Library,
+                shelf.label,
+                when (shelf) {
+                    Shelf.NOVELS -> "EPUB, PDF, audiobooks and web novels"
+                    Shelf.COMICS -> "CBZ / CBR and Mihon sources"
+                    Shelf.ANIME -> "Videos"
+                } + if (on && shelves.size == 1) " · the last one stays on" else "",
+                on,
+            ) { onShelf(shelf, it) }
+        }
     }
 }
 

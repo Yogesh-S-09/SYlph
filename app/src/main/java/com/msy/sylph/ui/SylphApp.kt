@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -59,6 +61,7 @@ import com.msy.sylph.SylphApplication
 import com.msy.sylph.about.AboutScreen
 import com.msy.sylph.about.LicensesScreen
 import com.msy.sylph.about.PrivacyPolicyScreen
+import com.msy.sylph.about.SylphLinks
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.model.MediaKind
@@ -68,19 +71,26 @@ import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.core.model.playback.PlaybackStatus
 import com.msy.sylph.feature.browse.BrowseScreen
 import com.msy.sylph.feature.browse.ComicEntryScreen
+import com.msy.sylph.feature.browse.ComicRepositoriesScreen
+import com.msy.sylph.feature.browse.ComicSearchScreen
 import com.msy.sylph.feature.browse.ComicSourceScreen
+import com.msy.sylph.feature.browse.ExtensionSettingsScreen
 import com.msy.sylph.feature.browse.FeedScreen
 import com.msy.sylph.feature.browse.GlobalSearchScreen
 import com.msy.sylph.feature.browse.MigrateSourceScreen
+import com.msy.sylph.feature.browse.MigrationState
 import com.msy.sylph.feature.browse.PublicationScreen
 import com.msy.sylph.feature.browse.SourcePreferences
+import com.msy.sylph.feature.browse.TachiyomiNovels
 import com.msy.sylph.feature.browse.WebNovelScreen
 import com.msy.sylph.feature.browse.WebPageScreen
 import com.msy.sylph.feature.browse.WebSourceScreen
 import com.msy.sylph.feature.library.BookDetailsScreen
 import com.msy.sylph.feature.library.CategoriesScreen
+import com.msy.sylph.feature.library.DownloadQueueScreen
 import com.msy.sylph.feature.library.HistoryScreen
 import com.msy.sylph.feature.library.LibraryScreen
+import com.msy.sylph.feature.library.UpdatesScreen
 import com.msy.sylph.feature.manga.PageReaderScreen
 import com.msy.sylph.feature.player.AudiobookScreen
 import com.msy.sylph.feature.player.AudiobookState
@@ -95,6 +105,7 @@ import com.msy.sylph.shortcut.ListenShortcuts
 import com.msy.sylph.source.opds.OpdsEntry
 import com.msy.sylph.ui.more.DataScreen
 import com.msy.sylph.ui.more.MoreScreen
+import com.msy.sylph.ui.more.SettingsScreen
 import com.msy.sylph.ui.more.StatisticsScreen
 import com.msy.sylph.ui.more.StorageOnboarding
 import com.msy.sylph.ui.more.SubScreen
@@ -112,6 +123,8 @@ private data object CategoriesRoute
 private data object SpeechRoute
 private data object StatisticsRoute
 private data object DataRoute
+private data object DownloadsRoute
+private data object SettingsRoute
 private data object AboutRoute
 private data object LicensesRoute
 private data object PrivacyRoute
@@ -136,6 +149,17 @@ private data class WebSource(val sourceId: String, val latest: Boolean = false)
 private data class GlobalSearch(val query: String, val migrateFrom: String? = null, val nonce: Long = System.nanoTime()) {
     override fun toString() = "GlobalSearch($nonce)"
 }
+
+/** Search every comic source; with [migrateFrom], to pick where that library book continues. */
+private data class ComicSearch(val query: String, val migrateFrom: String? = null, val nonce: Long = System.nanoTime()) {
+    override fun toString() = "ComicSearch($nonce)"
+}
+
+/** A Mihon source's settings. */
+private data class ExtensionSettings(val sourceId: Long)
+
+/** Comic extension repositories (Browse › Extensions › ⋮). */
+private data object ComicRepositories
 
 /** A Mihon source's series. */
 private data class ComicSource(val sourceId: Long, val latest: Boolean = false)
@@ -176,7 +200,7 @@ private val BackStackSaver = listSaver<SnapshotStateList<Any>, String>(
 private val SimpleRoutes: Map<String, Any> = mapOf(
     "home" to Home, "appearance" to AppearanceRoute, "categories" to CategoriesRoute, "speech" to SpeechRoute,
     "statistics" to StatisticsRoute, "data" to DataRoute, "about" to AboutRoute, "licenses" to LicensesRoute,
-    "privacy" to PrivacyRoute,
+    "privacy" to PrivacyRoute, "downloads" to DownloadsRoute, "settings" to SettingsRoute, "comic-repos" to ComicRepositories,
 )
 
 private fun encodeRoute(route: Any): String? {
@@ -196,6 +220,9 @@ private fun encodeRoute(route: Any): String? {
             .apply { route.migrateFrom?.let { put("from", it) } }
         is MigrateSource -> JSONObject().put("r", "migrate").apply { route.sourceId?.let { put("id", it) } }
         is ComicSource -> JSONObject().put("r", "comics").put("id", route.sourceId).put("latest", route.latest)
+        is ExtensionSettings -> JSONObject().put("r", "ext-settings").put("id", route.sourceId)
+        is ComicSearch -> JSONObject().put("r", "comic-search").put("q", route.query).put("nonce", route.nonce)
+            .apply { route.migrateFrom?.let { put("from", it) } }
         is ComicEntry -> JSONObject().put("r", "comic").put("id", route.sourceId).put("url", route.url).put("title", route.title)
             .put("nonce", route.nonce).apply { route.cover?.takeIf { it.length < 2048 }?.let { put("cover", it) } }
         is WebNovel -> JSONObject().put("r", "novel").put("source", route.sourceId).put("path", route.path)
@@ -224,6 +251,8 @@ private fun decodeRoute(saved: String): Any? = runCatching {
         "search" -> GlobalSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
         "migrate" -> MigrateSource(o.optString("id").ifEmpty { null })
         "comics" -> ComicSource(o.getLong("id"), o.optBoolean("latest"))
+        "ext-settings" -> ExtensionSettings(o.getLong("id"))
+        "comic-search" -> ComicSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
         "comic" -> ComicEntry(o.getLong("id"), o.getString("url"), o.optString("title"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
         "novel" -> WebNovel(o.getString("source"), o.getString("path"), o.getString("name"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
         "web" -> WebPage(o.getString("url"), o.getString("title"), o.getLong("nonce"))
@@ -247,6 +276,7 @@ private suspend fun openedAs(app: SylphApplication, key: String): Opened = app.l
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     LIBRARY("Library", SylphIcons.Library),
+    UPDATES("Updates", SylphIcons.NewReleases),
     HISTORY("History", SylphIcons.History),
     BROWSE("Browse", SylphIcons.Browse),
     MORE("More", SylphIcons.More),
@@ -266,6 +296,7 @@ fun SylphApp(
     val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Any>(Home) }
     val push: (Any) -> Unit = { backStack.add(it) }
     val storage by app.storageSettings.state.collectAsStateWithLifecycle()
+    val comicSources by app.tachiyomi.installed.collectAsStateWithLifecycle()
     val sources by app.webNovels.extensions.installed.collectAsStateWithLifecycle()
     val downloadedOnly by app.modes.downloadedOnly.collectAsStateWithLifecycle()
     val incognito by app.modes.incognito.collectAsStateWithLifecycle()
@@ -295,6 +326,23 @@ fun SylphApp(
             if (incognito) ModeBanner("Incognito mode", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
         }
     }
+    // After a migration: the search goes; the old book's pages become the new book's (or go).
+    val afterMigration: (Any, MigrationState.Done) -> Unit = { route, done ->
+        backStack.remove(route)
+        val old = backStack.indexOfLast { it is Details && it.bookKey == done.from }
+        if (old >= 0) backStack[old] = Details(done.to)
+        if (done.replaced) backStack.removeAll { (it is Details && it.bookKey == done.from) || (it is Reader && it.bookKey == done.from) }
+        Toast.makeText(
+            context,
+            if (done.replaced) "Migrated to “${done.title}”" else "Copied to “${done.title}”",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
+    // Comics are found at Mihon sources; novels at LNReader sources.
+    val migrateSearch: (key: String, title: String) -> Any = { bookKey, title ->
+        if (bookKey.startsWith("web:" + TachiyomiNovels.PREFIX) || app.library.isComic(bookKey)) ComicSearch(title, bookKey) else GlobalSearch(title, migrateFrom = bookKey)
+    }
+
     NavDisplay(
         modifier = Modifier.weight(1f).then(if (banners) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier),
         backStack = backStack,
@@ -322,8 +370,8 @@ fun SylphApp(
                         }
                     },
                     onOpenWebPage = { url, title -> push(WebPage(url, title)) },
-                    onMigrate = if (sources.isNotEmpty()) {
-                        { title -> push(GlobalSearch(title, migrateFrom = key.bookKey)) }
+                    onMigrate = if (sources.isNotEmpty() || comicSources.isNotEmpty()) {
+                        { title -> push(migrateSearch(key.bookKey, title)) }
                     } else {
                         null
                     },
@@ -363,8 +411,33 @@ fun SylphApp(
                     AppearanceScreen(appearance, store, onReplaySplash, showTitle = false)
                 }
             }
+            entry<DownloadsRoute> {
+                SubScreen("Download queue", onBack = { backStack.removeLastOrNull() }) { DownloadQueueScreen(app.library) }
+            }
+            entry<SettingsRoute> {
+                SubScreen("Settings", onBack = { backStack.removeLastOrNull() }) {
+                    val prefs by app.libraryPrefs.values.collectAsStateWithLifecycle()
+                    SettingsScreen(
+                        onAppearance = { push(AppearanceRoute) },
+                        onSpeech = { push(SpeechRoute) },
+                        shelves = prefs.shelves,
+                        onShelf = { shelf, on ->
+                            app.libraryPrefs.update { p ->
+                                val next = if (on) p.shelves + shelf else p.shelves - shelf
+                                if (next.isEmpty()) {
+                                    p
+                                } else {
+                                    // Leaving a turned-off library: show one still on.
+                                    p.copy(shelves = next, shelf = if (p.shelf in next) p.shelf else Shelf.entries.first { it in next })
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             entry<CategoriesRoute> {
-                SubScreen("Categories", onBack = { backStack.removeLastOrNull() }) { CategoriesScreen(app.library) }
+                val shelf = app.libraryPrefs.values.collectAsStateWithLifecycle().value.shelf
+                SubScreen("${shelf.label} categories", onBack = { backStack.removeLastOrNull() }) { CategoriesScreen(app.library, shelf) }
             }
             entry<SpeechRoute> {
                 SubScreen("Text-to-speech", onBack = { backStack.removeLastOrNull() }) { SpeechSettingsScreen(app.speechSettings) }
@@ -426,18 +499,27 @@ fun SylphApp(
                         app.sourcePrefs.used(SourcePreferences.web(source))
                         push(WebSource(source))
                     },
-                    onMigrated = { done ->
-                        backStack.remove(key)
-                        // The old book's pages go if it was removed; its details become the new book's.
-                        val old = backStack.indexOfLast { it is Details && it.bookKey == done.from }
-                        if (old >= 0) backStack[old] = Details(done.to)
-                        if (done.replaced) backStack.removeAll { (it is Details && it.bookKey == done.from) || (it is Reader && it.bookKey == done.from) }
-                        Toast.makeText(
-                            context,
-                            if (done.replaced) "Migrated to “${done.title}”" else "Copied to “${done.title}”",
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                    },
+                    onMigrated = { done -> afterMigration(key, done) },
+                )
+            }
+            entry<ComicRepositories> {
+                ComicRepositoriesScreen(app.tachiyomi, onBack = { backStack.removeLastOrNull() })
+            }
+            entry<ExtensionSettings> { key ->
+                ExtensionSettingsScreen(app.tachiyomi, key.sourceId, onBack = { backStack.removeLastOrNull() })
+            }
+            entry<ComicSearch> { key ->
+                ComicSearchScreen(
+                    web = app.webNovels,
+                    extensions = app.tachiyomi,
+                    novels = app.tachiyomiNovels,
+                    prefs = app.sourcePrefs,
+                    initialQuery = key.query,
+                    migrateFrom = key.migrateFrom,
+                    onBack = { backStack.removeLastOrNull() },
+                    onOpen = { id, url, title, cover -> push(ComicEntry(id, url, title, cover)) },
+                    onOpenSource = { id -> push(ComicSource(id)) },
+                    onMigrated = { done -> afterMigration(key, done) },
                 )
             }
             entry<ComicSource> { key ->
@@ -460,7 +542,7 @@ fun SylphApp(
                     title = key.title,
                     cover = key.cover,
                     onBack = { backStack.removeLastOrNull() },
-                    onOpenBook = { push(Details(it)) },
+                    onOpenBook = { backStack[backStack.lastIndex] = Details(it) },
                 )
             }
             entry<MigrateSource> { key ->
@@ -468,7 +550,8 @@ fun SylphApp(
                     web = app.webNovels,
                     sourceId = key.sourceId,
                     onBack = { backStack.removeLastOrNull() },
-                    onMigrate = { book -> push(GlobalSearch(book.title, migrateFrom = book.key)) },
+                    onMigrate = { book -> push(migrateSearch(book.key, book.title)) },
+                    shelf = app.libraryPrefs.values.collectAsStateWithLifecycle().value.shelf,
                 )
             }
             entry<WebNovel> { key ->
@@ -516,6 +599,13 @@ private fun HomeScreen(
     val libraryPrefs by app.libraryPrefs.values.collectAsStateWithLifecycle()
     val audiobook by app.audiobooks.state.collectAsStateWithLifecycle()
     val shelf = libraryPrefs.shelf
+    // As TachiyomiSY: the Updates tab counts the unread chapters found since it was last opened.
+    val updates by app.library.updates.collectAsStateWithLifecycle(emptyList())
+    val unseenUpdates = updates.count { !it.read && it.foundAt > libraryPrefs.updatesSeenAt && Shelf.of(it.kind) == shelf }
+    NotificationPermission(busy = app.library.downloads.collectAsStateWithLifecycle().value.isNotEmpty() || listen.isActive || audiobook.active)
+    LaunchedEffect(tab, updates.size) {
+        if (tab == Tab.UPDATES) app.libraryPrefs.update { it.copy(updatesSeenAt = System.currentTimeMillis()) }
+    }
     var switching by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -546,10 +636,16 @@ private fun HomeScreen(
                             onClick = { if (library && tab == Tab.LIBRARY) switching = true else tab = dest },
                             icon = {
                                 Box {
-                                    Icon(dest.icon, contentDescription = null)
+                                    if (dest == Tab.UPDATES && unseenUpdates > 0) {
+                                        BadgedBox(badge = { Badge { Text(if (unseenUpdates > 99) "99+" else "$unseenUpdates") } }) {
+                                            Icon(dest.icon, contentDescription = null)
+                                        }
+                                    } else {
+                                        Icon(dest.icon, contentDescription = null)
+                                    }
                                     if (library) {
                                         DropdownMenu(expanded = switching, onDismissRequest = { switching = false }) {
-                                            for (s in Shelf.entries) {
+                                            for (s in Shelf.entries.filter { it in libraryPrefs.shelves }) {
                                                 DropdownMenuItem(
                                                     text = { Text(s.label) },
                                                     leadingIcon = { if (s == shelf) Icon(SylphIcons.Check, contentDescription = null) },
@@ -584,6 +680,12 @@ private fun HomeScreen(
                     onOpenBook = { push(Details(it)) },
                     onContinue = { push(Reader(it, null)) },
                 )
+                Tab.UPDATES -> UpdatesScreen(
+                    app.library,
+                    shelf = shelf,
+                    onOpen = { key, chapter -> push(Reader(key, chapter)) },
+                    onOpenBook = { push(Details(it)) },
+                )
                 Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) }, shelf = shelf)
                 Tab.BROWSE -> BrowseScreen(
                     app.browse,
@@ -596,16 +698,30 @@ private fun HomeScreen(
                     shelf = shelf,
                     comics = app.tachiyomi,
                     onOpenComicSource = { id, latest -> push(ComicSource(id, latest)) },
+                    onComicSearch = { push(ComicSearch("")) },
+                    onComicSettings = { push(ExtensionSettings(it)) },
+                    onComicRepositories = { push(ComicRepositories) },
+                    onOpenComic = { id, url, title, cover -> push(ComicEntry(id, url, title, cover)) },
                 )
-                Tab.MORE -> MoreScreen(
-                    modes = app.modes,
-                    onAppearance = { push(AppearanceRoute) },
-                    onCategories = { push(CategoriesRoute) },
-                    onSpeech = { push(SpeechRoute) },
-                    onStatistics = { push(StatisticsRoute) },
-                    onData = { push(DataRoute) },
-                    onAbout = { push(AboutRoute) },
-                )
+                Tab.MORE -> {
+                    val downloads by app.library.downloads.collectAsStateWithLifecycle()
+                    val context = LocalContext.current
+                    MoreScreen(
+                        modes = app.modes,
+                        onDownloads = { push(DownloadsRoute) },
+                        onCategories = { push(CategoriesRoute) },
+                        onStatistics = { push(StatisticsRoute) },
+                        onData = { push(DataRoute) },
+                        onSettings = { push(SettingsRoute) },
+                        onAbout = { push(AboutRoute) },
+                        onHelp = {
+                            runCatching {
+                                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("${SylphLinks.REPOSITORY}#readme")))
+                            }
+                        },
+                        downloading = downloads.size,
+                    )
+                }
             }
         }
     }
@@ -675,6 +791,29 @@ private fun MiniPlayer(listen: ListenState, onOpen: () -> Unit, onTogglePause: (
                 }
                 IconButton(onClick = onStop) { Icon(SylphIcons.Close, contentDescription = "Stop listening") }
             }
+        }
+    }
+}
+
+/**
+ * Android 13+ hides the notifications of downloads, read-aloud and audiobooks until the app may
+ * post them: asked once, the first time one of them starts.
+ */
+@Composable
+private fun NotificationPermission(busy: Boolean) {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("modes", android.content.Context.MODE_PRIVATE) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { }
+    LaunchedEffect(busy) {
+        if (!busy || prefs.getBoolean("askedNotifications", false)) return@LaunchedEffect
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            prefs.edit().putBoolean("askedNotifications", true).apply()
+            launcher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 }

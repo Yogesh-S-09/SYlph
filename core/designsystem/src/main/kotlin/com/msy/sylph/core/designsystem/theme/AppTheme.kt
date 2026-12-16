@@ -41,6 +41,12 @@ enum class AppTheme(
         dark = SYLPH.dark,
         light = SYLPH.light,
     ),
+    /** Mihon's and TachiyomiSY's default: light blue on deep navy. */
+    TACHIYOMI(
+        label = "Tachiyomi",
+        dark = palette(primary = 0xFFB0C6FF, secondary = 0xFFC0C6DC, tertiary = 0xFFE0BBDD, background = 0xFF121318),
+        light = palette(primary = 0xFF0058CA, secondary = 0xFF585E71, tertiary = 0xFF715573, background = 0xFFFEFBFF),
+    ),
     TEMPEST(
         label = "Tempest",
         dark = palette(primary = 0xFF9DB7FF, secondary = 0xFFB7C3E0, tertiary = 0xFFE0B7FF, background = 0xFF12141A),

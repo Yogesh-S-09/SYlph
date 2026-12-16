@@ -20,6 +20,7 @@ interface BookDao {
                     AND NOT EXISTS (SELECT 1 FROM chapter_progress d WHERE d.bookKey = b.`key` AND d.read = 1 AND d.chapterIndex = c.chapterIndex + 1))
                 ELSE 0 END AS nextUnread
         FROM books b LEFT JOIN progress p ON p.bookKey = b.`key`
+        WHERE b.inLibrary = 1
         ORDER BY COALESCE(b.lastReadAt, b.addedAt) DESC
         """,
     )
@@ -46,7 +47,7 @@ interface BookDao {
     @Query("SELECT `key` FROM books")
     suspend fun keys(): List<String>
 
-    @Query("SELECT * FROM books WHERE lastReadAt IS NOT NULL ORDER BY lastReadAt DESC LIMIT 1")
+    @Query("SELECT * FROM books WHERE lastReadAt IS NOT NULL AND inLibrary = 1 ORDER BY lastReadAt DESC LIMIT 1")
     suspend fun lastRead(): BookEntity?
 
     @Upsert
@@ -73,8 +74,20 @@ interface BookDao {
     @Query("UPDATE books SET addedAt = :addedAt, lastReadAt = :lastReadAt WHERE `key` = :key")
     suspend fun setDates(key: String, addedAt: Long, lastReadAt: Long?)
 
-    @Query("SELECT COUNT(*) FROM books")
+    @Query("SELECT COUNT(*) FROM books WHERE inLibrary = 1")
     fun observeCount(): Flow<Int>
+
+    @Query("UPDATE books SET inLibrary = :inLibrary, addedAt = CASE WHEN :inLibrary THEN :now ELSE addedAt END WHERE `key` = :key")
+    suspend fun setInLibrary(key: String, inLibrary: Boolean, now: Long)
+
+    /** Series opened from Browse but never added or read, older than [before]: forgotten. */
+    @Query(
+        """
+        SELECT `key` FROM books b WHERE b.inLibrary = 0 AND b.addedAt < :before
+            AND NOT EXISTS (SELECT 1 FROM history h WHERE h.bookKey = b.`key`)
+        """,
+    )
+    suspend fun staleBrowsed(before: Long): List<String>
 
     /** Books whose every chapter is marked read. */
     @Query(
@@ -171,6 +184,9 @@ interface CategoryDao {
     @Query("SELECT * FROM categories ORDER BY sort, id")
     fun observeAll(): Flow<List<CategoryEntity>>
 
+    @Query("SELECT COUNT(*) FROM book_categories WHERE categoryId = :id")
+    suspend fun memberCount(id: Long): Int
+
     @Query("SELECT * FROM categories ORDER BY sort, id")
     suspend fun all(): List<CategoryEntity>
 
@@ -237,4 +253,32 @@ interface TimeSpentDao {
         """,
     )
     fun observeTopBooks(limit: Int = 5): Flow<List<BookTime>>
+}
+
+@Dao
+interface UpdateDao {
+    @Query(
+        """
+        SELECT u.*, b.title AS bookTitle, COALESCE(b.customCoverPath, b.coverPath) AS coverPath, b.kind AS kind,
+            COALESCE((SELECT cp.read FROM chapter_progress cp WHERE cp.bookKey = u.bookKey AND cp.chapterIndex = u.chapterIndex), 0) AS read
+        FROM updates u JOIN books b ON b.`key` = u.bookKey
+        WHERE b.inLibrary = 1
+        ORDER BY u.foundAt DESC, u.chapterIndex DESC
+        LIMIT 1000
+        """,
+    )
+    fun observe(): Flow<List<UpdateWithBook>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(updates: List<UpdateEntity>)
+
+    @Query("SELECT * FROM updates WHERE bookKey = :bookKey")
+    suspend fun forBook(bookKey: String): List<UpdateEntity>
+
+    @Query("DELETE FROM updates WHERE bookKey = :bookKey AND chapterIndex = :chapterIndex")
+    suspend fun delete(bookKey: String, chapterIndex: Int)
+
+    /** When the library was last checked: the latest check of any online book. */
+    @Query("SELECT MAX(lastCheckedAt) FROM books")
+    fun observeLastChecked(): Flow<Long?>
 }

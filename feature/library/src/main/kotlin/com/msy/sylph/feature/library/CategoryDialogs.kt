@@ -2,22 +2,18 @@ package com.msy.sylph.feature.library
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.msy.sylph.core.data.LibraryRepository
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,13 +24,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.core.data.Category
+import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.Shelf
+import kotlinx.coroutines.launch
 
 /** Add, rename, reorder and delete library categories. */
 @Composable
@@ -135,8 +136,8 @@ private fun NameDialog(title: String, initial: String, existing: List<String>, o
 
 /** Categories as a page (More → Categories): add, rename, reorder, delete. */
 @Composable
-fun CategoriesScreen(repo: LibraryRepository) {
-    val categories by repo.categories.collectAsStateWithLifecycle(emptyList())
+fun CategoriesScreen(repo: LibraryRepository, shelf: Shelf) {
+    val categories by remember(shelf) { repo.categories(shelf) }.collectAsStateWithLifecycle(emptyList())
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Category?>(null) }
     var creating by remember { mutableStateOf(false) }
@@ -160,8 +161,8 @@ fun CategoriesScreen(repo: LibraryRepository) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).padding(start = 16.dp),
                     )
-                    IconButton(onClick = { scope.launch { repo.moveCategory(c.id, -1) } }, enabled = i > 0) { Icon(SylphIcons.ArrowUp, "Move up") }
-                    IconButton(onClick = { scope.launch { repo.moveCategory(c.id, 1) } }, enabled = i < categories.lastIndex) {
+                    IconButton(onClick = { scope.launch { repo.moveCategory(shelf, c.id, -1) } }, enabled = i > 0) { Icon(SylphIcons.ArrowUp, "Move up") }
+                    IconButton(onClick = { scope.launch { repo.moveCategory(shelf, c.id, 1) } }, enabled = i < categories.lastIndex) {
                         Icon(SylphIcons.ArrowDown, "Move down")
                     }
                     IconButton(onClick = { editing = c }) { Icon(SylphIcons.Edit, "Rename") }
@@ -178,13 +179,13 @@ fun CategoriesScreen(repo: LibraryRepository) {
     }
     if (creating) {
         NameDialog("New category", "", existing = categories.map { it.name }, onDismiss = { creating = false }) {
-            scope.launch { repo.createCategory(it) }
+            scope.launch { repo.createCategory(shelf, it) }
             creating = false
         }
     }
     editing?.let { c ->
         NameDialog("Rename category", c.name, existing = categories.filter { it.id != c.id }.map { it.name }, onDismiss = { editing = null }) {
-            scope.launch { repo.renameCategory(c.id, it) }
+            scope.launch { repo.renameCategory(shelf, c.id, it) }
             editing = null
         }
     }
@@ -195,7 +196,7 @@ fun CategoriesScreen(repo: LibraryRepository) {
             text = { Text("Its books are not removed; books left without a category go back to \"Default\".") },
             confirmButton = {
                 TextButton(onClick = {
-                    scope.launch { repo.deleteCategory(c.id) }
+                    scope.launch { repo.deleteCategory(shelf, c.id) }
                     deleting = null
                 }) { Text("Delete") }
             },

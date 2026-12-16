@@ -17,6 +17,21 @@ class SourcePreferences(context: Context) {
     private val _pinned = MutableStateFlow(prefs.getStringSet(KEY_PINNED, null).orEmpty().toSet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
 
+    private val _comicLanguages = MutableStateFlow(
+        prefs.getStringSet(KEY_COMIC_LANGUAGES, null)?.toSet() ?: setOf(ALL_LANGUAGES, java.util.Locale.getDefault().language),
+    )
+
+    /**
+     * Languages whose comic extensions and sources show (Mihon's extension languages); "all" is
+     * the multi-language ones. By default the phone's language and "all".
+     */
+    val comicLanguages: StateFlow<Set<String>> = _comicLanguages.asStateFlow()
+
+    fun setComicLanguage(language: String, shown: Boolean) {
+        _comicLanguages.update { if (shown) it + language else it - language }
+        prefs.edit().putStringSet(KEY_COMIC_LANGUAGES, _comicLanguages.value).apply()
+    }
+
     private val _lastUsed = MutableStateFlow(prefs.getString(KEY_LAST_USED, null))
     val lastUsed: StateFlow<String?> = _lastUsed.asStateFlow()
 
@@ -29,6 +44,31 @@ class SourcePreferences(context: Context) {
 
     /** The Migrate tab lists sources by how many books are from them (else by name). */
     val migrateByCount: StateFlow<Boolean> = _migrateByCount.asStateFlow()
+
+    private val _feed = MutableStateFlow(readFeed())
+
+    /** The Feed tab's rows, in order: comic sources and whether each shows its latest series. */
+    val feed: StateFlow<List<FeedEntry>> = _feed.asStateFlow()
+
+    fun addFeed(entry: FeedEntry) {
+        if (entry in _feed.value) return
+        _feed.update { it + entry }
+        saveFeed()
+    }
+
+    fun removeFeed(entry: FeedEntry) {
+        _feed.update { it - entry }
+        saveFeed()
+    }
+
+    private fun readFeed(): List<FeedEntry> = prefs.getString(KEY_FEED, null).orEmpty().split(',').mapNotNull { item ->
+        val id = item.substringBefore(':').toLongOrNull() ?: return@mapNotNull null
+        FeedEntry(id, latest = item.substringAfter(':', "latest") == "latest")
+    }
+
+    private fun saveFeed() {
+        prefs.edit().putString(KEY_FEED, _feed.value.joinToString(",") { "${it.sourceId}:${if (it.latest) "latest" else "popular"}" }).apply()
+    }
 
     fun isPinned(id: String) = id in _pinned.value
 
@@ -59,6 +99,17 @@ class SourcePreferences(context: Context) {
         private const val KEY_LAST_USED = "lastUsedSource"
         private const val KEY_SEARCH_PINNED = "searchPinnedOnly"
         private const val KEY_MIGRATE_BY_COUNT = "migrateSortByCount"
+        private const val KEY_FEED = "comicFeed"
+        private const val KEY_COMIC_LANGUAGES = "comicLanguages"
+
+        /** Multi-language extensions and sources. */
+        const val ALL_LANGUAGES = "all"
+
+        /** One code per language: "mul" (Mihon's multi-language) and "" count as "all". */
+        fun languageKey(code: String): String = when (code) {
+            "", "mul", "all", "und", "other" -> ALL_LANGUAGES
+            else -> code
+        }
 
         /** The name of a web novel source among pins. */
         fun web(sourceId: String) = "web:$sourceId"
@@ -67,3 +118,6 @@ class SourcePreferences(context: Context) {
         fun catalogue(catalogueId: String) = "opds:$catalogueId"
     }
 }
+
+/** A row of the Feed tab: a comic source's latest series, or its popular ones. */
+data class FeedEntry(val sourceId: Long, val latest: Boolean = true)

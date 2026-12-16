@@ -37,6 +37,7 @@ include(":core:model")
 include(":core:designsystem")
 include(":core:database")
 include(":core:data")
+include(":core:backup")
 
 // Source framework — media-agnostic contracts every provider/extension implements
 include(":source:api")
@@ -44,6 +45,7 @@ include(":source:api")
 include(":source:opds")
 // LNReader plugins (JavaScript, run in QuickJS): web novel sources from repositories the user adds
 include(":source:lnreader")
+include(":source:paperback")
 // Mihon (manga) and Aniyomi (anime) extensions: their source API, and loading their APKs
 include(":source:tachiyomi")
 

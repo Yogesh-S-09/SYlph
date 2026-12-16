@@ -46,6 +46,8 @@ data class LibraryBook(
     val latestChapterAt: Long? = null,
     /** What the book is: which library shows it and what opens it. */
     val kind: MediaKind = MediaKind.NOVEL,
+    /** In the library; false for a series opened from Browse and read without adding it. */
+    val inLibrary: Boolean = true,
 ) {
     val shelf: Shelf get() = Shelf.of(kind)
 
@@ -97,6 +99,18 @@ data class HistoryItem(
     val chapterCount: Int,
     val mode: VisitMode,
     val visitedAt: Long,
+    val kind: MediaKind = MediaKind.NOVEL,
+)
+
+/** A chapter a check for new chapters found (the Updates tab). */
+data class UpdateItem(
+    val bookKey: String,
+    val bookTitle: String,
+    val coverPath: String?,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val foundAt: Long,
+    val read: Boolean,
     val kind: MediaKind = MediaKind.NOVEL,
 )
 

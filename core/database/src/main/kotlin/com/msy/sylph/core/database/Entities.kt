@@ -35,6 +35,11 @@ data class BookEntity(
     val latestChapterAt: Long? = null,
     /** A `MediaKind` name: which library shows the book and what opens it. */
     @ColumnInfo(defaultValue = "NOVEL") val kind: String = "NOVEL",
+    /**
+     * In the library (Mihon's "favorite"). A series opened from Browse is kept with this false,
+     * so it can be read (progress, history) without being added.
+     */
+    @ColumnInfo(defaultValue = "1") val inLibrary: Boolean = true,
 )
 
 /** Where to resume a book: chapter, paragraph and character within it. */
@@ -191,4 +196,34 @@ data class HistoryWithBook(
     val coverPath: String?,
     val chapterCount: Int,
     val kind: String = "NOVEL",
+)
+
+/** A chapter a check for new chapters found (the Updates tab). */
+@Entity(
+    tableName = "updates",
+    primaryKeys = ["bookKey", "chapterIndex"],
+    foreignKeys = [
+        ForeignKey(
+            entity = BookEntity::class,
+            parentColumns = ["key"],
+            childColumns = ["bookKey"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bookKey"), Index("foundAt")],
+)
+data class UpdateEntity(
+    val bookKey: String,
+    val chapterIndex: Int,
+    val chapterTitle: String,
+    val foundAt: Long,
+)
+
+data class UpdateWithBook(
+    @Embedded val update: UpdateEntity,
+    val bookTitle: String,
+    val coverPath: String?,
+    val kind: String,
+    /** The chapter was marked read (or finished). */
+    val read: Boolean,
 )

@@ -16,15 +16,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -52,16 +53,21 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.SylphApplication
+import com.msy.sylph.core.backup.TachiBackupCodec
+import com.msy.sylph.core.data.TachiRestoreResult
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
+import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.data.BackupInfo
 import com.msy.sylph.data.RestartActivity
 import com.msy.sylph.data.StagedRestore
 import com.msy.sylph.data.StorageFolder
-import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Opens a backup file, starting in the storage folder's `backups/` when there is one. */
 private class OpenBackup(private val start: () -> Uri?) : ActivityResultContracts.OpenDocument() {
@@ -71,14 +77,23 @@ private class OpenBackup(private val start: () -> Uri?) : ActivityResultContract
         }
 }
 
-private val BackupTypes = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+// Sylph's zips, and the `.tachibk` files of Mihon, TachiyomiSY, Aniyomi and Anikku (gzip).
+private val BackupTypes = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "application/gzip", "application/x-gzip")
 
 /** The restore flow (pick a file → confirm → unpack → restart), shared by the first-run screen. */
 private class RestoreFlow {
     var inspecting by mutableStateOf<Pair<Uri, BackupInfo>?>(null)
     var staged by mutableStateOf<StagedRestore?>(null)
     var busy by mutableStateOf<String?>(null)
+    /** A Mihon / TachiyomiSY / Aniyomi / Anikku backup to merge into Comics. */
+    var tachi by mutableStateOf<Uri?>(null)
+    var tachiResult by mutableStateOf<TachiRestoreResult?>(null)
 }
+
+/** Whether the file starts like a gzip file (a `.tachibk`), not a zip. */
+private fun isTachiBackup(context: Context, uri: Uri): Boolean = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { i -> val head = ByteArray(2); i.read(head) == 2 && TachiBackupCodec.isGzip(head) } ?: false
+}.getOrDefault(false)
 
 @Composable
 private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit> {
@@ -89,6 +104,11 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             flow.busy = "Reading the backup…"
+            if (withContext(Dispatchers.IO) { isTachiBackup(context, uri) }) {
+                flow.busy = null
+                flow.tachi = uri
+                return@launch
+            }
             app.backups.inspect(uri)
                 .onSuccess { flow.inspecting = uri to it }
                 .onFailure { Toast.makeText(context, it.message ?: "Not a Sylph backup", Toast.LENGTH_LONG).show() }
@@ -104,8 +124,9 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Made ${formatDate(info.created)}" + if (info.appVersion.isNotEmpty()) " with Sylph ${info.appVersion}" else "")
                     Text("${info.books.size} book${if (info.books.size == 1) "" else "s"}" + if (info.includesBooks) ", with the book files" else "")
+                    Text("Libraries: " + Shelf.entries.filter { it in info.libraries }.joinToString(", ") { it.label })
                     Text(
-                        "Your progress, bookmarks, categories and settings will be replaced by the backup's. Books added since stay in the library, without their progress. Sylph restarts to finish.",
+                        "These libraries' progress, bookmarks and categories, and your settings, will be replaced by the backup's. Other libraries stay as they are. Books added since stay, without their progress. Sylph restarts to finish.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -164,6 +185,58 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
         )
     }
 
+    flow.tachi?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { flow.tachi = null },
+            title = { Text("Restore into Comics?") },
+            text = {
+                Text(
+                    "This is a Mihon, TachiyomiSY, Aniyomi or Anikku backup. Its series, chapters read, history, categories, extension repositories and extension settings are added to the Comics library; what is already there stays. Anime entries wait for anime sources (Sylph 0.7).",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    flow.tachi = null
+                    scope.launch {
+                        flow.busy = "Restoring into Comics…"
+                        val result = runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { app.comicBackups.restore(it) } ?: error("Cannot open the file")
+                        }
+                        flow.busy = null
+                        result.onSuccess { r ->
+                            flow.tachiResult = r
+                            app.appScope.launch { app.library.fetchMissingCovers(r.needCovers) }
+                        }.onFailure { Toast.makeText(context, it.message ?: "Not a backup Sylph can read", Toast.LENGTH_LONG).show() }
+                    }
+                }) { Text("Restore") }
+            },
+            dismissButton = { TextButton(onClick = { flow.tachi = null }) { Text("Cancel") } },
+        )
+    }
+
+    flow.tachiResult?.let { r ->
+        AlertDialog(
+            onDismissRequest = { flow.tachiResult = null },
+            title = { Text("Restored") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${r.added} series added, ${r.merged} merged with the library.")
+                    if (r.repositories > 0) Text("${r.repositories} extension repositor${if (r.repositories == 1) "y" else "ies"} added.")
+                    if (r.missingSources.isNotEmpty()) {
+                        Text("Install these sources' extensions (Browse › Extensions) to read their series:")
+                        Text(
+                            r.missingSources.take(10).joinToString("\n") { "• $it" } + if (r.missingSources.size > 10) "\n…and ${r.missingSources.size - 10} more" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    if (r.skippedLocal > 0) Text("${r.skippedLocal} local series skipped: their files are in the other app.", style = MaterialTheme.typography.bodySmall)
+                    if (r.skippedAnime > 0) Text("${r.skippedAnime} anime skipped until anime sources arrive.", style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = { TextButton(onClick = { flow.tachiResult = null }) { Text("OK") } },
+        )
+    }
+
     flow.busy?.let { message -> BusyDialog(message) }
 
     return flow to { pick.launch(BackupTypes) }
@@ -178,6 +251,8 @@ fun DataScreen(app: SylphApplication) {
     var busy by remember { mutableStateOf<String?>(null) }
     var frequencyDialog by remember { mutableStateOf(false) }
     var keepDialog by remember { mutableStateOf(false) }
+    var librariesDialog by remember { mutableStateOf(false) }
+    var exportLibraries by remember { mutableStateOf(Shelf.entries.toSet()) }
     val (_, startRestore) = rememberRestore(app)
     // Recomposes the folder row after a pick (the folder's access is checked, not just stored).
     val folderPath = remember(state.folder) { app.storage.displayPath() }
@@ -209,10 +284,25 @@ fun DataScreen(app: SylphApplication) {
         scope.launch {
             busy = "Creating the backup…"
             val result = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { app.backups.write(it, state.backupIncludesBooks) } ?: error("Cannot write there")
+                context.contentResolver.openOutputStream(uri)?.use { app.backups.write(it, state.backupIncludesBooks, exportLibraries) } ?: error("Cannot write there")
             }
             busy = null
             Toast.makeText(context, result.fold({ "Backup saved" }, { it.message ?: "Backup failed" }), Toast.LENGTH_SHORT).show()
+        }
+    }
+    val exportTachi = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = "Creating the backup…"
+            val result = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { app.comicBackups.export(it) } ?: error("Cannot write there")
+            }
+            busy = null
+            val message = result.fold(
+                { r -> "Saved ${r.series} series" + if (r.skippedLocal > 0) " (${r.skippedLocal} local files left out)" else "" },
+                { it.message ?: "Backup failed" },
+            )
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -250,11 +340,12 @@ fun DataScreen(app: SylphApplication) {
                 Toast.makeText(context, result.fold({ "Saved $it" }, { it.message ?: "Backup failed" }), Toast.LENGTH_SHORT).show()
             }
         }
-        SettingRow(SylphIcons.Download, "Export a backup", "Choose where to save a backup file") {
+        SettingRow(SylphIcons.Download, "Export a backup", "Choose the libraries and where to save the file") { librariesDialog = true }
+        SettingRow(SylphIcons.Download, "Export comics for Mihon / TachiyomiSY", "A .tachibk backup that Mihon, TachiyomiSY and Aniyomi restore") {
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
-            export.launch("sylph-$stamp.zip")
+            exportTachi.launch("sylph-comics_$stamp.tachibk")
         }
-        SettingRow(SylphIcons.Restore, "Restore a backup", "Library, progress, bookmarks and settings", onClick = startRestore)
+        SettingRow(SylphIcons.Restore, "Restore a backup", "A Sylph backup, or a Mihon, TachiyomiSY, Aniyomi or Anikku one (into Comics)", onClick = startRestore)
         SwitchRow(
             "Include book files",
             "Manual backups also hold the EPUBs: bigger, but complete without the storage folder",
@@ -275,6 +366,45 @@ fun DataScreen(app: SylphApplication) {
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         Spacer(Modifier.height(24.dp))
+    }
+
+    if (librariesDialog) {
+        AlertDialog(
+            onDismissRequest = { librariesDialog = false },
+            title = { Text("Back up which libraries?") },
+            text = {
+                Column {
+                    for (shelf in Shelf.entries) {
+                        val on = shelf in exportLibraries
+                        Row(
+                            Modifier.fillMaxWidth().clickable { exportLibraries = if (on) exportLibraries - shelf else exportLibraries + shelf }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = on, onCheckedChange = null)
+                            Text(shelf.label, Modifier.padding(start = 12.dp))
+                        }
+                    }
+                    Text(
+                        "Each library has its own database; restoring the file replaces only these. Settings always come along.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = exportLibraries.isNotEmpty(),
+                    onClick = {
+                        librariesDialog = false
+                        val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                        val which = if (exportLibraries.size == Shelf.entries.size) "" else "-" + Shelf.entries.filter { it in exportLibraries }.joinToString("-") { it.name.lowercase() }
+                        export.launch("sylph$which-$stamp.zip")
+                    },
+                ) { Text("Export") }
+            },
+            dismissButton = { TextButton(onClick = { librariesDialog = false }) { Text("Cancel") } },
+        )
     }
 
     if (frequencyDialog) {

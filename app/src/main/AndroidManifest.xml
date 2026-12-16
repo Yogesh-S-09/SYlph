@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- "Check for updates" (About) and Browse: online catalogues and downloads. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Asks to be left out of battery optimisation, so speech isn't stopped with the screen off. -->
@@ -143,6 +144,12 @@
                 <data android:mimeType="video/quicktime" />
             </intent-filter>
         </activity>
+
+        <!-- Keeps chapter downloads going in the background (while something downloads). -->
+        <service
+            android:name=".data.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Restarts the app after a backup is restored (its own short-lived process). -->
         <activity

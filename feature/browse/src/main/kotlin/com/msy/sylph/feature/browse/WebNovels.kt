@@ -90,8 +90,12 @@ class WebNovels(
                 val to = keyOf(source, path)
                 if (to == from) throw IllegalArgumentException("That is the novel being migrated")
                 if (library.library.first().none { it.key == to }) {
-                    val novel = novels.novel(source, path)
-                    if (novel.chapters.isEmpty()) throw IOException("The source lists no chapters for this novel")
+                    val novel = if (source.startsWith(TachiyomiNovels.PREFIX)) {
+                        (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
+                    } else {
+                        novels.novel(source, path)
+                    }
+                    if (novel.chapters.isEmpty()) throw IOException("The source lists no chapters for this book")
                     library.addOnline(source, path, novel)
                 }
                 library.migrate(from, to, options, replace)
@@ -123,6 +127,21 @@ class WebNovels(
      * (chapters themselves are fetched when they are read or listened to). [preview], the
      * novel's page if it was just read, saves reading it again.
      */
+    /**
+     * Opens a series from a source without adding it, as TachiyomiSY does: its details and
+     * chapters are kept (outside the library) so it can be read; returns its key.
+     */
+    suspend fun openBrowsed(source: String, path: String): String {
+        val key = keyOf(source, path)
+        if (library.book(key).first() != null) return key
+        val novel = if (source.startsWith(TachiyomiNovels.PREFIX)) {
+            (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
+        } else {
+            novels.novel(source, path)
+        }
+        return library.addOnline(source, path, novel, inLibrary = false)
+    }
+
     fun addToLibrary(source: String, path: String, preview: SourceNovel? = null) {
         val key = keyOf(source, path)
         if (_adding.value[key] == AddState.Running) return
@@ -175,7 +194,7 @@ class PluginNovels(
     private val userAgent: () -> String,
 ) : OnlineNovels {
 
-    override suspend fun novel(source: String, path: String): OnlineNovel =
+    override suspend fun novel(source: String, path: String, memo: String?): OnlineNovel =
         extensions().using(source) { plugin -> complete(plugin, path, plugin.novel(path)) }
 
     /** [novel] with its whole chapter list: the other pages of it, for sources that page it. */

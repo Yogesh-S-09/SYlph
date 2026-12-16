@@ -109,12 +109,35 @@ In the spirit of Mihon / TachiyomiSY.
       (Apache-2.0) so extension library 1.4–1.7 APKs run unchanged; private install with the
       repository's signing key checked; repositories in both index formats (`index.json`,
       `index.min.json`); browse, search, series pages, library, page reader
-- [ ] Mihon extension settings screens, filters, global search and migration for comics
-- [ ] Comics from your own server: Komga, Kavita, Suwayomi (OPDS + page streaming, OPDS-PSE)
-- [ ] Chapter downloads, read markers, "mark previous as read", per-series reading mode
-- [ ] SY-style extras: merged entries, saved searches, reading-mode defaults per source
 
-## Phase 6 — Anime sources (0.6, 4–6 weeks)
+## Done — TachiyomiSY-style comics (0.6)
+Compared side by side with TachiyomiSY 1.13 on an OPPO CPH2495.
+- [x] **Updates** tab: chapters each check finds (Room 7 `updates` table), by day, unread dots,
+      download buttons, selection; a badge for unread updates since the tab was last opened
+- [x] Comic chapter **downloads** (pages under `web-chapters/<book>/<chapter>/`, `.done` when
+      complete), read offline and in Downloaded only; More › **Download queue** (two books at a
+      time) and a foreground service so ColorOS-style background limits don't stop it
+- [x] Source **filters** (Mihon's Filter types), **global search** across comic sources,
+      **migration** between comic sources, TachiyomiSY's **Feed** tab
+- [x] Series page: In library / WebView actions, genre chips, status · source, chapter dates
+      and page progress, per-chapter downloads, Resume button
+- [x] Page reader: page slider (right to left in manga mode), auto long strip for manhwa,
+      manhua and webtoons (by genre or very tall pages); per-series reading mode
+- [x] Library count pills and joined badges; More laid out like TachiyomiSY with Settings and
+      Help; a Tachiyomi theme
+- [x] Extensions' `memo` (series and chapter data current extensions keep) stored and given back
+- [x] Mihon extension settings screens (`ConfigurableSource`), logos, language filter,
+      repository manager, read without adding (0.6.1)
+- [x] One database per library (`sylph.db`, `sylph-comics.db`, `sylph-anime.db`) with their own
+      categories and history; backups by library (0.6.2)
+- [x] `.tachibk` backups both ways: Comics exported for Mihon / TachiyomiSY / Aniyomi, and their
+      backups (and Anikku's) merged into Comics (0.6.2)
+- [x] Paperback 0.8 sources (`versioning.json` repositories) in QuickJS, as Mihon sources (0.6.2)
+- [ ] Paperback settings forms (DUI) and 0.9 sources (still alpha upstream)
+- [ ] Comics from your own server: Komga, Kavita, Suwayomi (OPDS + page streaming, OPDS-PSE)
+- [ ] SY-style extras: merged entries, saved searches, recommendations
+
+## Phase 7 — Anime sources (0.7, 4–6 weeks)
 Local videos and the player arrived in 0.5.
 In the spirit of Aniyomi forks such as Anikku and Animetail.
 - [ ] Player on Media3 ExoPlayer: HLS (m3u8), DASH and progressive streams, request
@@ -128,7 +151,7 @@ In the spirit of Aniyomi forks such as Anikku and Animetail.
 - [ ] Episode downloads (Media3 downloads for HLS), seen markers, next-episode autoplay
 - [ ] AniSkip: skip openings and endings
 
-## Phase 7 — Streaming add-ons (0.7, 3–5 weeks)
+## Phase 8 — Streaming add-ons (0.8, 3–5 weeks)
 - [ ] **Stremio add-ons** (HTTP JSON protocol — no code runs on the phone): install by
       manifest URL; catalogues, details, streams and subtitles; plays streams that are web
       addresses (HTTP / HLS). Torrent streams are not planned.
@@ -141,7 +164,7 @@ In the spirit of Aniyomi forks such as Anikku and Animetail.
 - [ ] Tracking: AniList, MyAnimeList, Kitsu, MangaUpdates (sync progress for manga, anime
       and web novels)
 
-## Phase 8 — Windows companion (0.8, 2–4 weeks)
+## Phase 9 — Windows companion (0.9, 2–4 weeks)
 - [ ] `sync/protocol`, QR pairing, authenticated WebSocket
 - [ ] Media keys on the PC, now-playing overlay, metadata and artwork, state sync
 - [ ] `tts/windows` RemoteTtsEngine: Windows voices, paragraph sync, engine switch mid-chapter

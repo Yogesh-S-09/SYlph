@@ -7,6 +7,7 @@ plugins {
 // must be on the app's class path (api), at versions that keep their binary interfaces.
 dependencies {
     api(project(":core:model"))
+    api(project(":source:paperback"))
     api(libs.okhttp)
     api(libs.okhttp.brotli)
     api(libs.okhttp.zstd)

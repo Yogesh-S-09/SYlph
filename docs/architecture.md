@@ -2,7 +2,7 @@
 
 Sylph starts as a **novel reader with TTS** (Phases 0–4 of the roadmap) and is built so
 that **manga (Mihon-style, Phase 5), anime (Aniyomi-style, Phase 6) and streaming add-ons
-(Stremio / CloudStream-style, Phase 7)** can be added as new modules, without rewriting the
+(Stremio / CloudStream-style, Phase 8)** can be added as new modules, without rewriting the
 library, sources, downloads or settings.
 
 ## The rule that makes that possible
@@ -31,8 +31,11 @@ SYlph/
 ├── core/
 │   ├── model          [JVM]    MediaKind, Entry, Installment, InstallmentContent, Book, ReadingPlaybackState
 │   ├── designsystem   [Compose] SylphTheme + 11 AppThemes, SylphLogo, icons, BookCover
-│   ├── database                Room: books, progress (chapter/block/char), history (book × chapter)
-│   └── data                    LibraryRepository (import, open/cache, progress, history), WebLibrary, ListeningSession
+│   ├── database                Room: books, progress (chapter/block/char), history (book × chapter); one database
+│   │                           per library: sylph.db (Novels), sylph-comics.db, sylph-anime.db
+│   ├── backup         [JVM]    .tachibk format (Mihon / TachiyomiSY / Aniyomi / Anikku protobuf, gzip)
+│   └── data                    LibraryRepository (routes each book to its library's database), WebLibrary,
+│                               ComicBackups (.tachibk ↔ Comics), ListeningSession
 │
 ├── feature/
 │   ├── library        [Compose] Library grid, History, Book details (chapter seek bar, go to chapter #)
@@ -45,7 +48,9 @@ SYlph/
 │   ├── api            [JVM]    Source, CatalogueSource, Text/Page/StreamContentSource, Filter, SourceFactory, SourceRegistry
 │   ├── opds           [JVM]    OPDS 1.x parser + OkHttp client: feeds, OpenSearch, Basic / Digest sign-in, downloads
 │   ├── lnreader       [JVM]    LNReader plugin host: repositories, install / update, QuickJS runtime, plugin settings
-│   └── tachiyomi               Mihon's source API (eu.kanade.tachiyomi.*), extension repositories, private install, APK loading
+│   ├── paperback      [JVM]    Paperback 0.8 sources: App API shim over the lnreader QuickJS runtime, versioning.json
+│   └── tachiyomi               Mihon's source API (eu.kanade.tachiyomi.*), extension repositories, private install, APK
+│                               loading; Paperback sources wrapped as Mihon CatalogueSources
 │
 ├── reader/
 │   ├── epub                    Readium import/open, HtmlBlocks (XHTML → TextBlocks)
@@ -65,11 +70,10 @@ Added as each phase needs them (create the module only when it gets real code):
 ```
 core/preferences     DataStore (replaces AppearanceStore / ReaderSettingsStore)
 reader/txt           Plain-text import → InstallmentContent.Text
-Aniyomi anime extensions   eu.kanade.tachiyomi.animesource API beside the manga one in source/tachiyomi  (Phase 6)
-player/video         Media3 video player for InstallmentContent.Streams, "open in" players  (Phase 6)
-source/stremio       Stremio add-on protocol (HTTP JSON)                                     (Phase 7)
-sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion              (Phase 8)
-tts/windows          RemoteTtsEngine over the companion socket                               (Phase 8)
+Aniyomi anime extensions   eu.kanade.tachiyomi.animesource API beside the manga one in source/tachiyomi  (Phase 7)
+source/stremio       Stremio add-on protocol (HTTP JSON)                                     (Phase 8)
+sync/protocol  [JVM] Versioned JSON messages shared with the Windows companion              (Phase 9)
+tts/windows          RemoteTtsEngine over the companion socket                               (Phase 9)
 ```
 
 ### Dependency rules

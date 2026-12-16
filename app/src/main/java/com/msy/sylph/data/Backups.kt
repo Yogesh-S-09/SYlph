@@ -8,12 +8,10 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import com.msy.sylph.core.data.LibraryDatabases
 import com.msy.sylph.core.data.WebKey
-import com.msy.sylph.core.database.SylphDatabase
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import com.msy.sylph.core.data.WebLibrary
+import com.msy.sylph.core.model.Shelf
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -23,6 +21,10 @@ import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** What a backup file contains (its manifest). */
 data class BackupInfo(
@@ -31,6 +33,8 @@ data class BackupInfo(
     val dbVersion: Int,
     val includesBooks: Boolean,
     val books: List<BackupBook>,
+    /** The libraries the backup holds (and a restore replaces); all of them before 0.6.2. */
+    val libraries: Set<Shelf> = Shelf.entries.toSet(),
 )
 
 data class BackupBook(val key: String, val id: String, val title: String, val folderName: String?)
@@ -39,27 +43,29 @@ data class BackupBook(val key: String, val id: String, val title: String, val fo
 data class StagedRestore(val info: BackupInfo, val missing: List<String>)
 
 /**
- * Backups are zip files: `manifest.json`, the library database (`db/sylph.db`), the
+ * Backups are zip files: `manifest.json`, the libraries' databases (`db/sylph.db`, `db/sylph-comics.db`, `db/sylph-anime.db`), the
  * settings (`prefs/<name>.xml`), covers (`files/…`) and, optionally, the EPUB files.
  * A restore is unpacked to `files/restore-pending/` and applied on the next start, before
  * the database is opened; then the app restarts.
  */
 class BackupManager(
     private val context: Context,
-    private val database: SylphDatabase,
+    private val databases: LibraryDatabases,
     private val storage: StorageFolder,
     private val settings: StorageSettings,
     private val appVersion: String,
 ) {
     private val filesDir: File get() = context.filesDir
 
-    /** Writes a backup of everything to [out]. */
-    suspend fun write(out: OutputStream, includeBooks: Boolean) = withContext(Dispatchers.IO) {
-        val snapshot = File(context.cacheDir, "backup-snapshot.db")
-        snapshot.delete()
-        val dbVersion = database.openHelper.readableDatabase.version
-        snapshotDatabase(snapshot)
-        val books = queryBooks()
+    /**
+     * Writes a backup to [out]: the chosen [libraries]' databases (each library has its own),
+     * their files, and the settings.
+     */
+    suspend fun write(out: OutputStream, includeBooks: Boolean, libraries: Set<Shelf> = Shelf.entries.toSet()) = withContext(Dispatchers.IO) {
+        val snapshots = libraries.associateWith { File(context.cacheDir, "backup-${it.name.lowercase()}.db").apply { delete() } }
+        val dbVersion = databases.of(Shelf.NOVELS).openHelper.readableDatabase.version
+        snapshots.forEach { (shelf, file) -> snapshotDatabase(shelf, file) }
+        val books = libraries.flatMap { queryBooks(it) }
         ZipOutputStream(out.buffered()).use { zip ->
             val manifest = JSONObject()
                 .put("format", FORMAT)
@@ -68,6 +74,7 @@ class BackupManager(
                 .put("created", System.currentTimeMillis())
                 .put("filesDir", filesDir.absolutePath)
                 .put("includesBooks", includeBooks)
+                .put("libraries", JSONArray(libraries.map { it.name }))
                 .put(
                     "books",
                     JSONArray().apply {
@@ -85,24 +92,38 @@ class BackupManager(
             zip.putNextEntry(ZipEntry(MANIFEST))
             zip.write(manifest.toString(1).toByteArray())
             zip.closeEntry()
-            zip.putFile("db/$DB_NAME", snapshot)
+            snapshots.forEach { (shelf, file) -> zip.putFile("db/" + LibraryDatabases.fileName(shelf), file) }
             PREFS.forEach { name -> zip.putFile("prefs/$name.xml", File(context.dataDir, "shared_prefs/$name.xml")) }
+            // Mihon extensions' own settings travel with comics.
+            if (Shelf.COMICS in libraries) {
+                File(context.dataDir, "shared_prefs").listFiles { f -> f.name.startsWith("source_") }?.forEach { f ->
+                    zip.putFile("prefs/${f.name}", f)
+                }
+                zip.putFile("files/tachiyomi/repositories.json", File(filesDir, "tachiyomi/repositories.json"))
+            }
+            val bookTypes = buildSet {
+                if (Shelf.NOVELS in libraries) addAll(listOf("epub", "pdf"))
+                if (Shelf.COMICS in libraries) add("cbz")
+            }
             File(filesDir, "books").listFiles()?.forEach { f ->
-                if (f.extension == "png" || (includeBooks && f.extension == "epub")) zip.putFile("files/books/${f.name}", f)
+                if (f.extension == "png" || (includeBooks && f.extension in bookTypes)) zip.putFile("files/books/${f.name}", f)
             }
             File(filesDir, "covers").listFiles()?.forEach { f -> zip.putFile("files/covers/${f.name}", f) }
             // Online novels: details, chapter lists (their order is what progress refers to) and
             // covers. Not the downloaded chapters, which can be fetched again.
-            File(filesDir, "web").listFiles()?.forEach { dir ->
+            val webFolders = books.map { it.first }.filter(WebKey::isWeb).map(WebLibrary::folderName).toSet()
+            File(filesDir, "web").listFiles()?.filter { it.name in webFolders }?.forEach { dir ->
                 for (name in listOf("novel.json", "cover")) zip.putFile("files/web/${dir.name}/$name", File(dir, name))
             }
             // Web novel sources: the repositories and the installed plugins with their settings.
-            val sources = File(filesDir, "lnreader")
-            sources.walkTopDown().filter { it.isFile && it.extension != "tmp" }.forEach { f ->
-                zip.putFile("files/lnreader/" + f.relativeTo(sources).invariantSeparatorsPath, f)
+            if (Shelf.NOVELS in libraries) {
+                val sources = File(filesDir, "lnreader")
+                sources.walkTopDown().filter { it.isFile && it.extension != "tmp" }.forEach { f ->
+                    zip.putFile("files/lnreader/" + f.relativeTo(sources).invariantSeparatorsPath, f)
+                }
             }
         }
-        snapshot.delete()
+        snapshots.values.forEach { it.delete() }
     }
 
     /** Backs up into the storage folder's `backups/`; automatic ones are pruned to [StorageState.keepBackups]. */
@@ -162,14 +183,15 @@ class BackupManager(
                 context.contentResolver.openInputStream(uri)?.use { unzip(it, stage) } ?: error("Cannot open the file")
                 val manifestFile = File(stage, MANIFEST).takeIf { it.exists() } ?: error("This is not a Sylph backup")
                 val (info, oldFilesDir) = parseManifest(manifestFile.readText())
-                val current = database.openHelper.readableDatabase.version
+                val current = databases.of(Shelf.NOVELS).openHelper.readableDatabase.version
                 if (info.dbVersion > current) error("This backup is from a newer version of Sylph. Update the app first.")
-                if (!File(stage, "db/$DB_NAME").exists()) error("The backup has no library database")
+                if (File(stage, "db").listFiles().isNullOrEmpty()) error("The backup has no library database")
 
                 val missing = mutableListOf<String>()
                 for (book in info.books) {
                     if (WebKey.isWeb(book.key) || book.id.isEmpty()) continue
-                    val inApp = File(filesDir, "books/${book.id}.epub").exists()
+                    // Local media (audiobooks, PDFs, comics, videos) are keyed by their own file.
+                    val inApp = File(filesDir, "books/${book.id}.epub").exists() || File(book.key).exists()
                     val staged = File(stage, "files/books/${book.id}.epub")
                     if (inApp || staged.exists()) continue
                     val copy = storage.findBook(book.id, book.folderName)
@@ -203,9 +225,9 @@ class BackupManager(
         return staged.exists() && staged.renameTo(File(stage, READY))
     }
 
-    /** A consistent copy of the database (VACUUM INTO, else checkpoint and copy). */
-    private fun snapshotDatabase(target: File) {
-        val db = database.openHelper.writableDatabase
+    /** A consistent copy of a library's database (VACUUM INTO, else checkpoint and copy). */
+    private fun snapshotDatabase(shelf: Shelf, target: File) {
+        val db = databases.of(shelf).openHelper.writableDatabase
         val vacuumed = runCatching {
             db.execSQL("VACUUM INTO '${target.absolutePath.replace("'", "''")}'")
             target.exists() && target.length() > 0
@@ -213,11 +235,11 @@ class BackupManager(
         if (vacuumed) return
         target.delete()
         db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
-        context.getDatabasePath(DB_NAME).copyTo(target, overwrite = true)
+        context.getDatabasePath(LibraryDatabases.fileName(shelf)).copyTo(target, overwrite = true)
     }
 
-    private fun queryBooks(): List<Pair<String, String>> =
-        database.openHelper.readableDatabase.query("SELECT `key`, title FROM books").use { c ->
+    private fun queryBooks(shelf: Shelf): List<Pair<String, String>> =
+        databases.of(shelf).openHelper.readableDatabase.query("SELECT `key`, title FROM books").use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) }
         }
 
@@ -234,6 +256,9 @@ class BackupManager(
                 val b = books.getJSONObject(i)
                 BackupBook(b.getString("key"), b.getString("id"), b.optString("title"), b.optString("folderName").ifEmpty { null })
             },
+            libraries = o.optJSONArray("libraries")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> Shelf.entries.firstOrNull { it.name == a.optString(i) } }.toSet()
+            }?.takeIf { it.isNotEmpty() } ?: Shelf.entries.toSet(),
         )
         return info to o.optString("filesDir")
     }
@@ -290,12 +315,24 @@ class BackupManager(
             }
             runCatching {
                 val oldFilesDir = ready.readText().trim()
-                val db = context.getDatabasePath(DB_NAME)
-                db.parentFile?.mkdirs()
-                listOf("", "-wal", "-shm", "-journal").forEach { File(db.path + it).delete() }
-                File(stage, "db/$DB_NAME").copyTo(db, overwrite = true)
                 val newFilesDir = context.filesDir.absolutePath
-                if (oldFilesDir.isNotEmpty() && oldFilesDir != newFilesDir) remapPaths(db, oldFilesDir, newFilesDir)
+                // Each library's database in the backup replaces that library. A backup from
+                // before 0.6.2 has one database with every library: it replaces all three (the
+                // novels file), and comics and anime move to their own at the next start.
+                // Backups from 0.6.2 on list their libraries in the manifest.
+                val single = runCatching { !JSONObject(File(stage, MANIFEST).readText()).has("libraries") }.getOrDefault(false)
+                for (shelf in Shelf.entries) {
+                    val name = LibraryDatabases.fileName(shelf)
+                    val target = context.getDatabasePath(name)
+                    val incoming = File(stage, "db/$name")
+                    if (!incoming.exists() && !single) continue
+                    target.parentFile?.mkdirs()
+                    listOf("", "-wal", "-shm", "-journal").forEach { File(target.path + it).delete() }
+                    if (incoming.exists()) {
+                        incoming.copyTo(target, overwrite = true)
+                        if (oldFilesDir.isNotEmpty() && oldFilesDir != newFilesDir) remapPaths(target, oldFilesDir, newFilesDir)
+                    }
+                }
 
                 File(stage, "prefs").listFiles()?.forEach { f ->
                     f.copyTo(File(context.dataDir, "shared_prefs/${f.name}"), overwrite = true)

@@ -4,6 +4,7 @@ package com.msy.sylph.feature.browse
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +33,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,17 +67,33 @@ fun BrowseScreen(
     shelf: Shelf = Shelf.NOVELS,
     comics: TachiyomiExtensions? = null,
     onOpenComicSource: (id: Long, latest: Boolean) -> Unit = { _, _ -> },
+    /** Search every comic source (TachiyomiSY's global search). */
+    onComicSearch: () -> Unit = {},
+    /** A Mihon source's settings. */
+    onComicSettings: (Long) -> Unit = {},
+    /** The comic extension repositories. */
+    onComicRepositories: () -> Unit = {},
+    /** A series from the Feed. */
+    onOpenComic: (sourceId: Long, url: String, title: String, cover: String?) -> Unit = { _, _, _, _ -> },
 ) {
     val store = browse.catalogues
     val scope = rememberCoroutineScope()
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // Comics get TachiyomiSY's Feed tab.
+    val pages = if (shelf == Shelf.COMICS) BrowsePage.entries else BrowsePage.entries - BrowsePage.FEED
+    var chosen by rememberSaveable { mutableStateOf(BrowsePage.SOURCES) }
+    val page = if (chosen in pages) chosen else BrowsePage.SOURCES
     var editing by remember { mutableStateOf<Catalogue?>(null) }
     var refreshing by remember { mutableStateOf(false) }
+    var addingFeed by remember { mutableStateOf(false) }
+    var extensionMenu by remember { mutableStateOf(false) }
+    var choosingLanguages by remember { mutableStateOf(false) }
+    val comicLanguages by prefs.comicLanguages.collectAsStateWithLifecycle()
     val catalogues by store.catalogues.collectAsStateWithLifecycle()
     val sources by web.extensions.installed.collectAsStateWithLifecycle()
     val repositories by web.extensions.repositories.collectAsStateWithLifecycle()
     val comicInstalled by (comics?.installed ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val comicRepos by (comics?.repositories ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
+    val libraryKeys by web.libraryKeys.collectAsStateWithLifecycle(emptySet())
     val updates = when (shelf) {
         Shelf.COMICS -> remember(comicInstalled, comicRepos) { comicInstalled.count { comics?.updateFor(it) != null } }
         Shelf.NOVELS -> remember(sources, repositories) { sources.count { web.extensions.updateFor(it) != null } }
@@ -99,38 +117,81 @@ fun BrowseScreen(
             // The home Scaffold already pads for the status bar and cutout.
             windowInsets = WindowInsets(0),
             actions = {
-                when (tab) {
-                    0 -> if (shelf == Shelf.NOVELS) {
-                        if (sources.isNotEmpty()) {
-                            IconButton(onClick = onGlobalSearch) { Icon(SylphIcons.Search, contentDescription = "Search all sources") }
+                when (page) {
+                    BrowsePage.SOURCES -> when (shelf) {
+                        Shelf.NOVELS -> {
+                            if (sources.isNotEmpty()) {
+                                IconButton(onClick = onGlobalSearch) { Icon(SylphIcons.Search, contentDescription = "Search all sources") }
+                            }
+                            IconButton(onClick = addNew) { Icon(SylphIcons.Add, contentDescription = "Add catalogue") }
                         }
-                        IconButton(onClick = addNew) { Icon(SylphIcons.Add, contentDescription = "Add catalogue") }
+                        Shelf.COMICS -> if (comicInstalled.any { it.sources.isNotEmpty() }) {
+                            IconButton(onClick = onComicSearch) { Icon(SylphIcons.Search, contentDescription = "Search all comic sources") }
+                        }
+                        Shelf.ANIME -> Unit
                     }
-                    1 -> if (refreshing) {
-                        CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-                    } else if (if (shelf == Shelf.COMICS) comicRepos.isNotEmpty() else repositories.isNotEmpty()) {
-                        IconButton(onClick = refresh) { Icon(SylphIcons.Refresh, contentDescription = "Check the repositories again") }
+                    BrowsePage.FEED -> IconButton(onClick = { addingFeed = true }) { Icon(SylphIcons.Add, contentDescription = "Add a source to the feed") }
+                    BrowsePage.EXTENSIONS -> {
+                        if (refreshing) {
+                            CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
+                        } else if (if (shelf == Shelf.COMICS) comicRepos.isNotEmpty() else repositories.isNotEmpty()) {
+                            IconButton(onClick = refresh) { Icon(SylphIcons.Refresh, contentDescription = "Check the repositories again") }
+                        }
+                        // As Mihon: extension languages and repositories in the ⋮ menu.
+                        if (shelf == Shelf.COMICS && comics != null) {
+                            Box {
+                                IconButton(onClick = { extensionMenu = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
+                                DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
+                                    DropdownMenuItem(text = { Text("Languages") }, onClick = {
+                                        extensionMenu = false
+                                        choosingLanguages = true
+                                    })
+                                    DropdownMenuItem(text = { Text("Repositories") }, onClick = {
+                                        extensionMenu = false
+                                        onComicRepositories()
+                                    })
+                                }
+                            }
+                        }
                     }
-                    else -> IconButton(onClick = { prefs.setMigrateByCount(!byCount) }) {
+                    BrowsePage.MIGRATE -> IconButton(onClick = { prefs.setMigrateByCount(!byCount) }) {
                         Icon(SylphIcons.Sort, contentDescription = if (byCount) "Sort by name" else "Sort by number of books")
                     }
                 }
             },
         )
-        PrimaryTabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Sources") })
-            Tab(
-                selected = tab == 1,
-                onClick = { tab = 1 },
-                text = { BadgedBox(badge = { if (updates > 0) Badge { Text("$updates") } }) { Text("Extensions") } },
-            )
-            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("Migrate") })
+        PrimaryTabRow(selectedTabIndex = pages.indexOf(page)) {
+            for (p in pages) {
+                Tab(
+                    selected = page == p,
+                    onClick = { chosen = p },
+                    text = {
+                        if (p == BrowsePage.EXTENSIONS && updates > 0) {
+                            BadgedBox(badge = { Badge { Text("$updates") } }) { Text(p.title, maxLines = 1) }
+                        } else {
+                            Text(p.title, maxLines = 1)
+                        }
+                    },
+                )
+            }
         }
         when {
-            shelf == Shelf.ANIME && tab < 2 -> NotYet()
-            shelf == Shelf.COMICS && tab == 0 && comics != null -> ComicSourcesTab(comics, prefs, onOpenComicSource, onExtensions = { tab = 1 })
-            shelf == Shelf.COMICS && tab == 1 && comics != null -> ComicExtensionsTab(comics, refreshing, onRefresh = refresh)
-            tab == 0 -> SourcesTab(
+            shelf == Shelf.ANIME && page != BrowsePage.MIGRATE -> NotYet()
+            page == BrowsePage.MIGRATE -> MigrateTab(web, byCount, onMigrateSource, shelf)
+            shelf == Shelf.COMICS && comics != null -> when (page) {
+                BrowsePage.SOURCES -> ComicSourcesTab(comics, prefs, onOpenComicSource, onExtensions = { chosen = BrowsePage.EXTENSIONS }, onSettings = onComicSettings)
+                BrowsePage.FEED -> ComicFeedTab(
+                    comics,
+                    web.tachiyomi ?: return@Column,
+                    prefs,
+                    libraryKeys,
+                    onOpenSource = onOpenComicSource,
+                    onOpen = onOpenComic,
+                    onAdd = { addingFeed = true },
+                )
+                else -> ComicExtensionsTab(comics, refreshing, onRefresh = refresh, languages = comicLanguages, onSettings = onComicSettings)
+            }
+            page == BrowsePage.SOURCES -> SourcesTab(
                 browse,
                 web,
                 prefs,
@@ -144,10 +205,9 @@ fun BrowseScreen(
                 },
                 onEdit = { editing = it },
                 onAdd = addNew,
-                onExtensions = { tab = 1 },
+                onExtensions = { chosen = BrowsePage.EXTENSIONS },
             )
-            tab == 1 -> ExtensionsTab(web, refreshing, onRefresh = refresh)
-            else -> MigrateTab(web, byCount, onMigrateSource, shelf)
+            else -> ExtensionsTab(web, refreshing, onRefresh = refresh)
         }
     }
 
@@ -162,6 +222,27 @@ fun BrowseScreen(
             },
         )
     }
+    if (choosingLanguages && comics != null) {
+        ComicLanguagesDialog(comics, prefs, onDismiss = { choosingLanguages = false })
+    }
+    if (addingFeed && comics != null) {
+        AddFeedDialog(
+            sources = remember(comicInstalled) { comics.sources().sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }) },
+            onAdd = {
+                prefs.addFeed(it)
+                addingFeed = false
+            },
+            onDismiss = { addingFeed = false },
+        )
+    }
+}
+
+/** Browse's tabs; Feed is for comics. */
+private enum class BrowsePage(val title: String) {
+    SOURCES("Sources"),
+    FEED("Feed"),
+    EXTENSIONS("Extensions"),
+    MIGRATE("Migrate"),
 }
 
 /** One entry of the Sources list; [pin] is its name among pins and "last used". */
@@ -332,7 +413,7 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
     val installed by web.extensions.installed.collectAsStateWithLifecycle()
     val groups = remember(books, byCount) {
         val list = books.groupBy { it.sourceId }.map { (id, same) ->
-            MigrateGroup(id, if (id == null) "Local (EPUB files)" else same.first().sourceName ?: id, same.size)
+            MigrateGroup(id, if (id == null) "Local files" else same.first().sourceName ?: id, same.size)
         }
         if (byCount) {
             list.sortedWith(compareByDescending<MigrateGroup> { it.count }.thenBy(String.CASE_INSENSITIVE_ORDER) { it.name })
@@ -343,8 +424,13 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Text(
-                "Move novels to another source and keep read chapters, bookmarks, categories and history. " +
-                    "Pick a source, then a novel, then where it continues.",
+                if (shelf == Shelf.COMICS) {
+                    "Move series to another source and keep read chapters, categories and history. " +
+                        "Pick a source, then a series, then where it continues."
+                } else {
+                    "Move novels to another source and keep read chapters, bookmarks, categories and history. " +
+                        "Pick a source, then a novel, then where it continues."
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(16.dp),
@@ -355,17 +441,20 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
         }
         items(groups, key = { it.sourceId ?: "" }) { g ->
             val plugin = installed.firstOrNull { it.id == g.sourceId }
+            // Comics' sources are Mihon extensions.
+            val comic = g.sourceId?.startsWith(TachiyomiNovels.PREFIX) == true
+            val missing = g.sourceId != null && if (comic) web.tachiyomi?.sourceName(g.sourceId) == null else plugin == null
             Row(
                 Modifier.fillMaxWidth().clickable { onMigrateSource(g.sourceId) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceIcon(plugin?.iconUrl, g.name)
+                SourceIcon(if (comic) web.tachiyomi?.iconUrl(g.sourceId!!) else plugin?.iconUrl, g.name)
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                     Text(g.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (g.sourceId != null && plugin == null) "Not installed" else "${g.count} book${if (g.count == 1) "" else "s"}",
+                        if (missing) "Not installed" else "${g.count} " + if (comic) "series" else "book${if (g.count == 1) "" else "s"}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (g.sourceId != null && plugin == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (missing) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 Icon(SylphIcons.ChevronRight, contentDescription = null)

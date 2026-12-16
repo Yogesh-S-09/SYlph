@@ -193,12 +193,21 @@ private fun CountBadges(book: LibraryBook, prefs: LibraryPrefs, modifier: Modifi
     val unread = prefs.showUnreadBadge && book.unreadCount > 0
     val local = prefs.showLocalBadge && book.isLocal
     if (!downloaded && !unread && !local) return
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        if (downloaded) {
-            Badge("${book.downloadedCount}", MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary, "${book.downloadedCount} downloaded")
+    // One joined pill, as TachiyomiSY draws them: downloaded, unread, local.
+    val parts = buildList {
+        if (downloaded) add(Triple("${book.downloadedCount}", MaterialTheme.colorScheme.tertiary to MaterialTheme.colorScheme.onTertiary, "${book.downloadedCount} downloaded"))
+        if (unread) add(Triple("${book.unreadCount}", MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.onPrimary, "${book.unreadCount} unread"))
+        if (local) add(Triple("Local", MaterialTheme.colorScheme.secondary to MaterialTheme.colorScheme.onSecondary, "Local"))
+    }
+    Row(modifier.clip(RoundedCornerShape(6.dp)).semantics(mergeDescendants = true) { contentDescription = parts.joinToString(", ") { it.third } }) {
+        for ((text, colors, _) in parts) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.second,
+                modifier = Modifier.background(colors.first).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
-        if (unread) Badge("${book.unreadCount}", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, "${book.unreadCount} unread")
-        if (local) Badge("Local", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.onSecondary, null)
     }
 }
 

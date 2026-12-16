@@ -15,6 +15,7 @@ import com.msy.sylph.core.database.HistoryEntity
 import com.msy.sylph.core.database.ProgressEntity
 import com.msy.sylph.core.database.SylphDatabase
 import com.msy.sylph.core.database.TimeSpentEntity
+import com.msy.sylph.core.database.UpdateEntity
 import com.msy.sylph.core.model.Book
 import com.msy.sylph.core.model.Entry
 import com.msy.sylph.core.model.EntryStatus
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,12 +56,12 @@ import kotlinx.coroutines.withContext
  * cached so the details page, reader and listening session share them.
  */
 class LibraryRepository(
-    private val db: SylphDatabase,
+    internal val dbs: LibraryDatabases,
     private val epubs: EpubLibrary,
     /** Where custom covers picked by the user are stored. */
     private val coversDir: File,
     /** Novels from online sources (null: only EPUBs). */
-    private val web: WebLibrary? = null,
+    internal val web: WebLibrary? = null,
     /** Incognito mode (More): nothing read or listened to is remembered. */
     private val incognito: () -> Boolean = { false },
     /** Comics, PDFs, audiobooks and videos from the phone (null: EPUBs only). */
@@ -74,24 +76,66 @@ class LibraryRepository(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Chapter>) = size > MAX_CHAPTERS
     }
 
-    val library: Flow<List<LibraryBook>> =
-        combine(
-            db.books().observeLibrary(),
-            db.categories().observeMemberships(),
-            web?.downloadCounts ?: flowOf(emptyMap()),
-        ) { rows, memberships, downloads ->
-            val byBook = memberships.groupBy({ it.bookKey }, { it.categoryId })
-            rows.map { it.toModel(byBook[it.book.key].orEmpty().toSet(), downloads) }
-        }.onEach { books ->
-            // Online novels not counted yet are, once; the library shows the counts then.
-            web?.countDownloads(books.filterNot { it.isLocal }.map { it.key })
-        }
+    /** Which library each known book is in (its database); filled as books are seen. */
+    private val shelfOfKey = java.util.concurrent.ConcurrentHashMap<String, Shelf>()
 
-    val categories: Flow<List<Category>> =
-        db.categories().observeAll().map { rows -> rows.map { Category(it.id, it.name, it.sort) } }
+    /** The library a book goes to by what it is (a new book, or one not seen yet). */
+    private fun naturalShelf(key: String): Shelf = Shelf.of(
+        when {
+            WebKey.isWeb(key) -> web?.kindOf(key) ?: MediaKind.NOVEL
+            else -> local?.kindOf(key) ?: MediaKind.NOVEL
+        },
+    )
+
+    /** The database holding [key]: where it is, else where a new book like it goes. */
+    internal suspend fun db(key: String): SylphDatabase {
+        shelfOfKey[key]?.let { return dbs.of(it) }
+        for ((shelf, d) in dbs.all) {
+            if (d.books().get(key) != null) {
+                shelfOfKey[key] = shelf
+                return d
+            }
+        }
+        return dbs.of(naturalShelf(key))
+    }
+
+    /** The library [key] is in (or would go to). */
+    suspend fun shelfOf(key: String): Shelf {
+        db(key)
+        return shelfOfKey[key] ?: naturalShelf(key)
+    }
+
+    private fun libraryOf(shelf: Shelf, d: SylphDatabase): Flow<List<LibraryBook>> = combine(
+        d.books().observeLibrary(),
+        d.categories().observeMemberships(),
+        web?.downloadCounts ?: flowOf(emptyMap()),
+    ) { rows, memberships, downloads ->
+        val byBook = memberships.groupBy({ it.bookKey }, { it.categoryId })
+        rows.map { row ->
+            shelfOfKey[row.book.key] = shelf
+            row.toModel(byBook[row.book.key].orEmpty().toSet(), downloads)
+        }
+    }
+
+    /** Every library's books (each shows its own: see [LibraryBook.shelf]). */
+    val library: Flow<List<LibraryBook>> =
+        combine(dbs.all.map { (shelf, d) -> libraryOf(shelf, d) }) { parts -> parts.flatMap { it } }
+            .onEach { books ->
+                // Online novels not counted yet are, once; the library shows the counts then.
+                web?.countDownloads(books.filterNot { it.isLocal }.map { it.key })
+            }
+
+    /** A library's own categories. */
+    fun categories(shelf: Shelf): Flow<List<Category>> =
+        dbs.of(shelf).categories().observeAll().map { rows -> rows.map { Category(it.id, it.name, it.sort) } }
+
+    /** The categories of the library [key] is in. */
+    fun categoriesFor(key: String): Flow<List<Category>> = flow { emitAll(categories(shelfOf(key))) }
 
     /** One row per book: its latest visit. Removing it reveals the book's previous one. */
-    val history: Flow<List<HistoryItem>> = db.history().observeLatestPerBook().map { rows ->
+    val history: Flow<List<HistoryItem>> = combine(dbs.all.map { (_, d) -> d.history().observeLatestPerBook() }) { parts ->
+        parts.flatMap { it }.sortedByDescending { it.history.visitedAt }
+    }.map { rows ->
         rows.map {
             HistoryItem(
                 bookKey = it.history.bookKey,
@@ -108,16 +152,17 @@ class LibraryRepository(
     }
 
     /** Key and title of the most recently read or listened book, if any. */
-    suspend fun lastRead(): Pair<String, String>? = db.books().lastRead()?.let { it.key to it.title }
+    suspend fun lastRead(): Pair<String, String>? =
+        dbs.all.mapNotNull { (_, d) -> d.books().lastRead() }.maxByOrNull { it.lastReadAt ?: 0L }?.let { it.key to it.title }
 
-    suspend fun title(key: String): String? = db.books().get(key)?.title
+    suspend fun title(key: String): String? = db(key).books().get(key)?.title
 
     /**
      * [entry] (from the book's file) with the title, authors, description and cover the library
      * shows, which the user may have changed: for the reader, the notification and the mini player.
      */
     suspend fun withLibraryInfo(entry: Entry): Entry {
-        val row = db.books().get(entry.key) ?: return entry
+        val row = db(entry.key).books().get(entry.key) ?: return entry
         return entry.copy(
             title = row.title,
             authors = row.authors.split(", ").filter { it.isNotBlank() },
@@ -126,14 +171,14 @@ class LibraryRepository(
         )
     }
 
-    suspend fun coverPath(key: String): String? = db.books().get(key)?.let { it.customCoverPath ?: it.coverPath }
+    suspend fun coverPath(key: String): String? = db(key).books().get(key)?.let { it.customCoverPath ?: it.coverPath }
 
-    fun book(key: String): Flow<LibraryBook?> = db.books().observeBook(key).map { it?.toModel() }
+    fun book(key: String): Flow<LibraryBook?> = flow { emitAll(db(key).books().observeBook(key)) }.map { it?.toModel() }
 
     fun visitedChapters(key: String): Flow<Set<Int>> =
-        db.history().observeVisitedChapters(key).map { it.toSet() }.distinctUntilChanged()
+        flow { emitAll(db(key).history().observeVisitedChapters(key)) }.map { it.toSet() }.distinctUntilChanged()
 
-    suspend fun progress(key: String): BookProgress? = db.progress().get(key)?.let {
+    suspend fun progress(key: String): BookProgress? = db(key).progress().get(key)?.let {
         BookProgress(it.chapterIndex, it.blockIndex, it.charOffset, it.chapterFraction)
     }
 
@@ -165,7 +210,7 @@ class LibraryRepository(
 
     /** Adds books that are on disk but not in the database (e.g. imported by Phase 0). */
     suspend fun syncImportedFiles() {
-        val known = db.books().keys().toSet()
+        val known = dbs.all.flatMap { (_, d) -> d.books().keys() }.toSet()
         for (file in epubs.importedFiles()) {
             if (file.absolutePath in known) continue
             epubs.open(file).onSuccess { book ->
@@ -211,6 +256,9 @@ class LibraryRepository(
         opened.onSuccess { openBooks[key] = it }
     }
 
+    /** Whether [key] is a comic (from a source, or a CBZ / CBR file). */
+    fun isComic(key: String): Boolean = web?.kindOf(key) == MediaKind.MANGA && isOnline(key) || local?.kindOf(key) == MediaKind.MANGA
+
     /** Whether [key] is a novel from an online source (not an EPUB). */
     fun isOnline(key: String) = WebKey.isWeb(key)
 
@@ -221,23 +269,68 @@ class LibraryRepository(
      * Adds a novel from an online source to the library (or updates its chapter list if it is
      * there already, keeping what the user edited). Returns its key.
      */
-    suspend fun addOnline(source: String, path: String, novel: OnlineNovel): String {
+    suspend fun addOnline(source: String, path: String, novel: OnlineNovel, inLibrary: Boolean = true): String {
         val online = web ?: error("Online novels can't be added here")
         val key = WebKey.of(source, path)
         val (stored, added) = online.save(key, novel)
-        upsertOnline(key, stored, added)
+        upsertOnline(key, stored, added, inLibrary)
         forget(key)
         return key
+    }
+
+    /** Adds a series opened from Browse to the library, or takes it out (keeping its progress). */
+    suspend fun setInLibrary(key: String, inLibrary: Boolean) = db(key).books().setInLibrary(key, inLibrary, System.currentTimeMillis())
+
+    /** Forgets series opened from Browse a while ago and never added or read. */
+    suspend fun forgetStaleBrowsed() {
+        val before = System.currentTimeMillis() - BROWSED_KEPT_MS
+        for ((_, d) in dbs.all) for (key in d.books().staleBrowsed(before)) delete(key)
     }
 
     /** Fetches an online novel's details and chapter list again; returns how many chapters are new. */
     suspend fun refreshOnline(key: String): Result<Int> = runCatching {
         val online = web ?: error("Online novels can't be updated here")
         val (stored, added) = online.refresh(key)
-        upsertOnline(key, stored, added)
+        upsertOnline(key, stored, added, addToLibrary = false)
+        recordUpdates(key, stored.novel.chapters, added)
         forget(key)
         added
     }
+
+    /** New chapters come after the known ones ([WebLibrary.merge]): the last [added] are new. */
+    private suspend fun recordUpdates(key: String, chapters: List<OnlineChapter>, added: Int) {
+        if (added <= 0) return
+        val now = System.currentTimeMillis()
+        val first = (chapters.size - added).coerceAtLeast(0)
+        db(key).updates().insert(
+            (first until chapters.size).map { i ->
+                UpdateEntity(key, i, chapters[i].title.ifBlank { "Chapter ${i + 1}" }, now)
+            },
+        )
+    }
+
+    /** Chapters checks for new chapters found, newest first (the Updates tab). */
+    val updates: Flow<List<UpdateItem>> = combine(dbs.all.map { (_, d) -> d.updates().observe() }) { parts ->
+        parts.flatMap { it }.sortedWith(compareByDescending<com.msy.sylph.core.database.UpdateWithBook> { it.update.foundAt }.thenByDescending { it.update.chapterIndex })
+    }.map { rows ->
+        rows.map {
+            UpdateItem(
+                bookKey = it.update.bookKey,
+                bookTitle = it.bookTitle,
+                coverPath = it.coverPath,
+                chapterIndex = it.update.chapterIndex,
+                chapterTitle = it.update.chapterTitle,
+                foundAt = it.update.foundAt,
+                read = it.read,
+                kind = MediaKind.entries.firstOrNull { k -> k.name == it.kind } ?: MediaKind.NOVEL,
+            )
+        }
+    }
+
+    /** When the library's online books were last checked for new chapters. */
+    val lastChecked: Flow<Long?> = combine(dbs.all.map { (_, d) -> d.updates().observeLastChecked() }) { parts -> parts.filterNotNull().maxOrNull() }
+
+    suspend fun removeUpdate(key: String, chapterIndex: Int) = db(key).updates().delete(key, chapterIndex)
 
     /** What checking the library's online novels for new chapters found. */
     data class OnlineUpdate(
@@ -296,17 +389,22 @@ class LibraryRepository(
         web?.cancelDownload(key)
     }
 
+    fun cancelAllDownloads() {
+        web?.cancelAllDownloads()
+    }
+
     suspend fun deleteDownloads(key: String) {
         web?.deleteDownloads(key)
         lock.withLock { chapters.keys.removeAll { it.startsWith("$key#") } }
     }
 
     /** Keeps an online novel's row up to date after its source was read ([newChapters] found). */
-    private suspend fun upsertOnline(key: String, stored: WebLibrary.Stored, newChapters: Int) {
-        val existing = db.books().get(key)
+    internal suspend fun upsertOnline(key: String, stored: WebLibrary.Stored, newChapters: Int, addToLibrary: Boolean = true) {
+        val d = db(key)
+        val existing = d.books().get(key)
         val now = System.currentTimeMillis()
         val latest = withContext(Dispatchers.Default) { ReleaseDates.latest(stored.novel.chapters, now) }
-        db.books().upsert(
+        d.books().upsert(
             BookEntity(
                 key = key,
                 // What the user edited stays.
@@ -325,19 +423,30 @@ class LibraryRepository(
                 chaptersFetchedAt = if (existing == null || newChapters > 0) now else existing.chaptersFetchedAt ?: existing.addedAt,
                 latestChapterAt = latest ?: existing?.latestChapterAt,
                 kind = existing?.kind ?: (web?.kindOf(key) ?: MediaKind.NOVEL).name,
+                // Adding keeps it in; a refresh or a browse leaves it as it was.
+                inLibrary = (existing?.inLibrary ?: false) || addToLibrary,
             ),
         )
+    }
+
+    /** Fetches the covers of online books that have none (after a restore). */
+    suspend fun fetchMissingCovers(keys: Collection<String>) {
+        val online = web ?: return
+        for (key in keys) {
+            val stored = runCatching { online.fetchCover(key) }.getOrNull() ?: continue
+            upsertOnline(key, stored, 0, addToLibrary = false)
+        }
     }
 
     /** Fills in the status and dates of online novels added before the library kept them. */
     suspend fun backfillOnlineInfo() {
         val online = web ?: return
-        for (key in db.books().keys().filter(WebKey::isWeb)) {
-            val row = db.books().get(key) ?: continue
+        for ((_, d) in dbs.all) for (key in d.books().keys().filter(WebKey::isWeb)) {
+            val row = d.books().get(key) ?: continue
             if (row.lastCheckedAt != null) continue
             val stored = online.stored(key) ?: continue
             val latest = withContext(Dispatchers.Default) { ReleaseDates.latest(stored.novel.chapters) }
-            db.books().upsert(
+            d.books().upsert(
                 row.copy(
                     status = row.status ?: stored.novel.status.takeIf { it != EntryStatus.UNKNOWN }?.name,
                     language = row.language ?: online.sourceLanguage(key),
@@ -407,13 +516,14 @@ class LibraryRepository(
      * [chapterFraction] is how far into the chapter the position is; 1 means its end.
      */
     suspend fun saveProgress(key: String, chapterIndex: Int, blockIndex: Int, charOffset: Int, chapterFraction: Float) {
+        val d = db(key)
         if (incognito()) return
         val now = System.currentTimeMillis()
         val fraction = chapterFraction.coerceIn(0f, 1f)
-        db.progress().upsert(ProgressEntity(key, chapterIndex, blockIndex, charOffset, fraction, now))
-        db.books().touch(key, now)
-        val old = db.chapterProgress().get(key, chapterIndex)
-        db.chapterProgress().upsert(
+        d.progress().upsert(ProgressEntity(key, chapterIndex, blockIndex, charOffset, fraction, now))
+        d.books().touch(key, now)
+        val old = d.chapterProgress().get(key, chapterIndex)
+        d.chapterProgress().upsert(
             ChapterProgressEntity(
                 bookKey = key,
                 chapterIndex = chapterIndex,
@@ -428,15 +538,16 @@ class LibraryRepository(
 
     /** Per-chapter progress of a book, by chapter index. */
     fun chapterProgress(key: String): Flow<Map<Int, ChapterProgress>> =
-        db.chapterProgress().observe(key).map { rows -> rows.associate { it.chapterIndex to it.toModel() } }
+        flow { emitAll(db(key).chapterProgress().observe(key)) }.map { rows -> rows.associate { it.chapterIndex to it.toModel() } }
 
     suspend fun chapterProgress(key: String, chapterIndex: Int): ChapterProgress? =
-        db.chapterProgress().get(key, chapterIndex)?.toModel()
+        db(key).chapterProgress().get(key, chapterIndex)?.toModel()
 
     /** Marks a chapter read (finished) or unread (its progress starts over). */
     suspend fun setChapterRead(key: String, chapterIndex: Int, read: Boolean) {
-        val old = db.chapterProgress().get(key, chapterIndex)
-        db.chapterProgress().upsert(
+        val d = db(key)
+        val old = d.chapterProgress().get(key, chapterIndex)
+        d.chapterProgress().upsert(
             ChapterProgressEntity(
                 bookKey = key,
                 chapterIndex = chapterIndex,
@@ -451,34 +562,41 @@ class LibraryRepository(
 
     /** Marks several chapters read or unread at once. */
     suspend fun setChaptersRead(key: String, chapterIndices: Collection<Int>, read: Boolean) {
-        db.withTransaction { for (i in chapterIndices) setChapterRead(key, i, read) }
+        val d = db(key)
+        d.withTransaction { for (i in chapterIndices) setChapterRead(key, i, read) }
     }
 
     /** Marks every chapter up to and including [chapterIndex] read. */
     suspend fun markReadUntil(key: String, chapterIndex: Int) {
-        val done = db.chapterProgress().observe(key).first().filter { it.read }.map { it.chapterIndex }.toSet()
+        val d = db(key)
+        val done = d.chapterProgress().observe(key).first().filter { it.read }.map { it.chapterIndex }.toSet()
         setChaptersRead(key, (0..chapterIndex).filter { it !in done }, read = true)
     }
 
     private fun ChapterProgressEntity.toModel() = ChapterProgress(chapterIndex, blockIndex, charOffset, furthest, read)
 
     suspend fun recordVisit(key: String, chapterIndex: Int, chapterTitle: String, mode: VisitMode) {
+        val d = db(key)
         if (incognito()) return
-        db.history().upsert(HistoryEntity(key, chapterIndex, chapterTitle, mode.name, System.currentTimeMillis()))
+        d.history().upsert(HistoryEntity(key, chapterIndex, chapterTitle, mode.name, System.currentTimeMillis()))
     }
 
-    suspend fun removeHistory(key: String, chapterIndex: Int) = db.history().delete(key, chapterIndex)
+    suspend fun removeHistory(key: String, chapterIndex: Int) = db(key).history().delete(key, chapterIndex)
 
-    suspend fun clearHistory() = db.history().clear()
+    /** Clears one library's history (all libraries with null). */
+    suspend fun clearHistory(shelf: Shelf? = null) {
+        for ((s, d) in dbs.all) if (shelf == null || s == shelf) d.history().clear()
+    }
 
     // --- Bookmarks ----------------------------------------------------------------------
 
-    fun bookmarks(key: String): Flow<List<Bookmark>> = db.bookmarks().observe(key).map { rows ->
+    fun bookmarks(key: String): Flow<List<Bookmark>> = flow { emitAll(db(key).bookmarks().observe(key)) }.map { rows ->
         rows.map { Bookmark(it.id, it.chapterIndex, it.blockIndex, it.charOffset, it.snippet, it.note, it.createdAt) }
     }
 
     suspend fun addBookmark(key: String, chapterIndex: Int, blockIndex: Int, charOffset: Int, snippet: String, note: String) {
-        db.bookmarks().insert(
+        val d = db(key)
+        d.bookmarks().insert(
             BookmarkEntity(
                 bookKey = key,
                 chapterIndex = chapterIndex,
@@ -491,24 +609,25 @@ class LibraryRepository(
         )
     }
 
-    suspend fun setBookmarkNote(id: Long, note: String) = db.bookmarks().setNote(id, note.trim())
+    suspend fun setBookmarkNote(key: String, id: Long, note: String) = db(key).bookmarks().setNote(id, note.trim())
 
-    suspend fun deleteBookmark(id: Long) = db.bookmarks().delete(id)
+    suspend fun deleteBookmark(key: String, id: Long) = db(key).bookmarks().delete(id)
 
     /** The chapter "Continue" opens: the first one not marked read (or the last chapter). */
     suspend fun continueChapter(key: String): Int? = book(key).first()?.continueChapter
 
     /** Changes the title, authors (comma-separated) and description shown for a book. */
     suspend fun updateInfo(key: String, title: String, authors: List<String>, description: String?) {
-        db.books().updateInfo(key, title.trim(), authors.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", "), description?.trim()?.ifEmpty { null })
+        val d = db(key)
+        d.books().updateInfo(key, title.trim(), authors.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", "), description?.trim()?.ifEmpty { null })
     }
 
     /** Removes every history row of a book (reading progress and read marks are kept). */
-    suspend fun removeBookHistory(key: String) = db.history().deleteBook(key)
+    suspend fun removeBookHistory(key: String) = db(key).history().deleteBook(key)
 
     /** Sets an EPUB's publication status (online novels take theirs from the source). */
     suspend fun setStatus(key: String, status: EntryStatus) =
-        db.books().setStatus(key, status.takeIf { it != EntryStatus.UNKNOWN }?.name)
+        db(key).books().setStatus(key, status.takeIf { it != EntryStatus.UNKNOWN }?.name)
 
     // --- Migration ----------------------------------------------------------------------
 
@@ -532,9 +651,10 @@ class LibraryRepository(
      * "Migrate"); otherwise both stay ("Copy").
      */
     suspend fun migrate(from: String, to: String, options: MigrationOptions, replace: Boolean) {
+        val d = db(from)
         require(from != to) { "That is the same book" }
-        val old = db.books().get(from) ?: error("The book to migrate is no longer in the library")
-        val new = db.books().get(to) ?: error("The new book isn't in the library")
+        val old = d.books().get(from) ?: error("The book to migrate is no longer in the library")
+        val new = d.books().get(to) ?: error("The new book isn't in the library")
         val oldChapters = chapterRefs(from)
         val newChapters = chapterRefs(to)
         val pairs = withContext(Dispatchers.Default) { ChapterMatch.pairs(oldChapters, newChapters) }
@@ -551,41 +671,41 @@ class LibraryRepository(
                     .also { source.copyTo(it, overwrite = true) }.absolutePath
             }
         }
-        db.withTransaction {
+        d.withTransaction {
             if (options.chapters) {
                 val now = System.currentTimeMillis()
-                val readOld = db.chapterProgress().all(from).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
-                val readAlready = db.chapterProgress().all(to).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
+                val readOld = d.chapterProgress().all(from).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
+                val readAlready = d.chapterProgress().all(to).filter { it.read }.mapTo(HashSet()) { it.chapterIndex }
                 for (i in ChapterMatch.readInNew(oldChapters, newChapters, readOld, pairs) - readAlready) {
-                    db.chapterProgress().upsert(ChapterProgressEntity(to, i, 0, 0, 1f, read = true, updatedAt = now))
+                    d.chapterProgress().upsert(ChapterProgressEntity(to, i, 0, 0, 1f, read = true, updatedAt = now))
                 }
-                val position = db.progress().get(from)
+                val position = d.progress().get(from)
                 val chapter = position?.let { pairs[it.chapterIndex] }
-                if (position != null && chapter != null && db.progress().get(to) == null) {
-                    db.progress().upsert(ProgressEntity(to, chapter, 0, 0, 0f, position.updatedAt))
+                if (position != null && chapter != null && d.progress().get(to) == null) {
+                    d.progress().upsert(ProgressEntity(to, chapter, 0, 0, 0f, position.updatedAt))
                 }
-                for (b in db.bookmarks().all(from)) {
+                for (b in d.bookmarks().all(from)) {
                     val at = pairs[b.chapterIndex] ?: continue
-                    db.bookmarks().insert(b.copy(id = 0, bookKey = to, chapterIndex = at, blockIndex = 0, charOffset = 0))
+                    d.bookmarks().insert(b.copy(id = 0, bookKey = to, chapterIndex = at, blockIndex = 0, charOffset = 0))
                 }
-                for (h in db.history().all(from)) {
+                for (h in d.history().all(from)) {
                     val at = pairs[h.chapterIndex] ?: continue
-                    db.history().upsert(h.copy(bookKey = to, chapterIndex = at, chapterTitle = newChapters.getOrNull(at)?.title ?: h.chapterTitle))
+                    d.history().upsert(h.copy(bookKey = to, chapterIndex = at, chapterTitle = newChapters.getOrNull(at)?.title ?: h.chapterTitle))
                 }
-                for (t in db.timeSpent().all(from)) {
-                    val had = db.timeSpent().get(to, t.mode)?.millis ?: 0L
-                    db.timeSpent().upsert(TimeSpentEntity(to, t.mode, had + t.millis))
+                for (t in d.timeSpent().all(from)) {
+                    val had = d.timeSpent().get(to, t.mode)?.millis ?: 0L
+                    d.timeSpent().upsert(TimeSpentEntity(to, t.mode, had + t.millis))
                 }
             }
             if (options.categories) {
-                db.categories().insertMemberships(db.categories().categoriesOf(from).map { BookCategoryEntity(to, it) })
+                d.categories().insertMemberships(d.categories().categoriesOf(from).map { BookCategoryEntity(to, it) })
             }
             if (cover != null) {
-                db.books().setCustomCover(to, cover)
+                d.books().setCustomCover(to, cover)
                 // The old book's removal must leave the handed-over file.
-                if (replace) db.books().setCustomCover(from, null)
+                if (replace) d.books().setCustomCover(from, null)
             }
-            db.books().setDates(
+            d.books().setDates(
                 to,
                 addedAt = if (replace) minOf(old.addedAt, new.addedAt) else new.addedAt,
                 lastReadAt = if (options.chapters) listOfNotNull(old.lastReadAt, new.lastReadAt).maxOrNull() else new.lastReadAt,
@@ -597,20 +717,23 @@ class LibraryRepository(
 
     // --- Categories ---------------------------------------------------------------------
 
-    suspend fun createCategory(name: String) {
-        val sort = (db.categories().all().maxOfOrNull { it.sort } ?: -1) + 1
-        db.categories().insert(CategoryEntity(name = name.trim(), sort = sort))
+    suspend fun createCategory(shelf: Shelf, name: String) {
+        val d = dbs.of(shelf)
+        val sort = (d.categories().all().maxOfOrNull { it.sort } ?: -1) + 1
+        d.categories().insert(CategoryEntity(name = name.trim(), sort = sort))
     }
 
-    suspend fun renameCategory(id: Long, name: String) {
-        val all = db.categories().all()
-        db.categories().update(all.filter { it.id == id }.map { it.copy(name = name.trim()) })
+    suspend fun renameCategory(shelf: Shelf, id: Long, name: String) {
+        val d = dbs.of(shelf)
+        val all = d.categories().all()
+        d.categories().update(all.filter { it.id == id }.map { it.copy(name = name.trim()) })
     }
 
-    suspend fun deleteCategory(id: Long) = db.categories().delete(id)
+    suspend fun deleteCategory(shelf: Shelf, id: Long) = dbs.of(shelf).categories().delete(id)
 
     /** Moves a category one place up (by = -1) or down (by = +1). */
-    suspend fun moveCategory(id: Long, by: Int) {
+    suspend fun moveCategory(shelf: Shelf, id: Long, by: Int) {
+        val db = dbs.of(shelf)
         val all = db.categories().all().toMutableList()
         val from = all.indexOfFirst { it.id == id }
         val to = from + by
@@ -621,13 +744,14 @@ class LibraryRepository(
 
     /** Puts [bookKeys] in exactly [categoryIds] (empty = the default category). */
     suspend fun setBookCategories(bookKeys: Collection<String>, categoryIds: Collection<Long>) {
-        db.withTransaction {
-            db.categories().clearMemberships(bookKeys.toList())
-            db.categories().insertMemberships(bookKeys.flatMap { k -> categoryIds.map { BookCategoryEntity(k, it) } })
+        val d = db(bookKeys.first())
+        d.withTransaction {
+            d.categories().clearMemberships(bookKeys.toList())
+            d.categories().insertMemberships(bookKeys.flatMap { k -> categoryIds.map { BookCategoryEntity(k, it) } })
         }
     }
 
-    suspend fun categoriesOf(bookKey: String): Set<Long> = db.categories().categoriesOf(bookKey).toSet()
+    suspend fun categoriesOf(bookKey: String): Set<Long> = db(bookKey).categories().categoriesOf(bookKey).toSet()
 
     // --- Covers -------------------------------------------------------------------------
 
@@ -636,7 +760,8 @@ class LibraryRepository(
      * The book's own cover is kept so [resetCover] can go back to it.
      */
     suspend fun setCustomCover(key: String, open: () -> InputStream?): Result<Unit> = runCatching {
-        val old = db.books().get(key)?.customCoverPath
+        val d = db(key)
+        val old = d.books().get(key)?.customCoverPath
         val file = withContext(Dispatchers.IO) {
             val bitmap = open()?.use { BitmapFactory.decodeStream(it) } ?: error("Not an image")
             val scale = minOf(1f, MAX_COVER_HEIGHT.toFloat() / bitmap.height)
@@ -650,14 +775,15 @@ class LibraryRepository(
                 out.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 92, it) }
             }
         }
-        db.books().setCustomCover(key, file.absolutePath)
+        d.books().setCustomCover(key, file.absolutePath)
         old?.let { withContext(Dispatchers.IO) { File(it).delete() } }
     }
 
     /** Goes back to the cover that came with the book. */
     suspend fun resetCover(key: String) {
-        val old = db.books().get(key)?.customCoverPath ?: return
-        db.books().setCustomCover(key, null)
+        val d = db(key)
+        val old = d.books().get(key)?.customCoverPath ?: return
+        d.books().setCustomCover(key, null)
         withContext(Dispatchers.IO) { File(old).delete() }
     }
 
@@ -665,15 +791,32 @@ class LibraryRepository(
 
     /** Adds time spent reading or listening to [key]. */
     suspend fun addTime(key: String, mode: VisitMode, millis: Long) {
+        val d = db(key)
         if (millis <= 0 || incognito()) return
-        db.withTransaction {
-            if (db.books().get(key) == null) return@withTransaction
-            val old = db.timeSpent().get(key, mode.name)?.millis ?: 0L
-            db.timeSpent().upsert(TimeSpentEntity(key, mode.name, old + millis))
+        d.withTransaction {
+            if (d.books().get(key) == null) return@withTransaction
+            val old = d.timeSpent().get(key, mode.name)?.millis ?: 0L
+            d.timeSpent().upsert(TimeSpentEntity(key, mode.name, old + millis))
         }
     }
 
-    val stats: Flow<LibraryStats> = combine(
+    val stats: Flow<LibraryStats> = combine(dbs.all.map { (_, d) -> statsOf(d) }) { parts ->
+        LibraryStats(
+            books = parts.sumOf { it.books },
+            started = parts.sumOf { it.started },
+            completed = parts.sumOf { it.completed },
+            totalChapters = parts.sumOf { it.totalChapters },
+            chaptersRead = parts.sumOf { it.chaptersRead },
+            chaptersVisitedReading = parts.sumOf { it.chaptersVisitedReading },
+            chaptersVisitedListening = parts.sumOf { it.chaptersVisitedListening },
+            readingMillis = parts.sumOf { it.readingMillis },
+            listeningMillis = parts.sumOf { it.listeningMillis },
+            categories = parts.sumOf { it.categories },
+            topBooks = parts.flatMap { it.topBooks }.sortedByDescending { it.millis }.take(10),
+        )
+    }
+
+    private fun statsOf(db: SylphDatabase): Flow<LibraryStats> = combine(
         listOf(
             db.books().observeCount(),
             db.books().observeStartedCount(),
@@ -711,13 +854,14 @@ class LibraryRepository(
 
     /** Removes the book, its progress and history, and its files. */
     suspend fun delete(key: String) {
+        val d = db(key)
         _deletions.emit(key)
         lock.withLock {
             openBooks.remove(key)?.close()
             chapters.keys.removeAll { it.startsWith("$key#") }
         }
-        val custom = db.books().get(key)?.customCoverPath
-        db.books().delete(key)
+        val custom = d.books().get(key)?.customCoverPath
+        d.books().delete(key)
         if (local?.kindOf(key) != null) {
             withContext(Dispatchers.IO) { custom?.let { File(it).delete() } }
             local.delete(key)
@@ -735,25 +879,88 @@ class LibraryRepository(
 
     /** Moves books to another library (novels, comics, anime); an audiobook or video keeps its kind there. */
     suspend fun moveTo(keys: Collection<String>, shelf: Shelf) {
-        val rows = keys.mapNotNull { db.books().get(it) }
-        for ((kind, group) in rows.groupBy { row ->
+        for (key in keys) {
+            val from = db(key)
+            val row = from.books().get(key) ?: continue
             val now = MediaKind.entries.firstOrNull { it.name == row.kind } ?: MediaKind.NOVEL
-            when {
+            val kind = when {
                 Shelf.of(now) == shelf -> now
                 shelf == Shelf.NOVELS -> MediaKind.NOVEL
                 shelf == Shelf.COMICS -> MediaKind.MANGA
                 else -> MediaKind.ANIME
             }
-        }) {
-            db.books().setKind(group.map { it.key }, kind.name)
+            val to = dbs.of(shelf)
+            if (to === from) {
+                from.books().setKind(listOf(key), kind.name)
+            } else {
+                transfer(key, from, to, row.copy(kind = kind.name))
+                shelfOfKey[key] = shelf
+            }
         }
+    }
+
+    /**
+     * Copies a book and everything kept about it into another library's database (its
+     * categories by name, made there if missing), then removes it from [from].
+     */
+    private suspend fun transfer(key: String, from: SylphDatabase, to: SylphDatabase, row: BookEntity) {
+        val progress = from.progress().get(key)
+        val chapterRows = from.chapterProgress().all(key)
+        val history = from.history().all(key)
+        val bookmarks = from.bookmarks().all(key)
+        val time = from.timeSpent().all(key)
+        val updates = from.updates().forBook(key)
+        val categories = from.categories().all()
+        val names = from.categories().categoriesOf(key).mapNotNull { id -> categories.firstOrNull { it.id == id } }
+        to.withTransaction {
+            to.books().upsert(row)
+            progress?.let { to.progress().upsert(it) }
+            chapterRows.forEach { to.chapterProgress().upsert(it) }
+            history.forEach { to.history().upsert(it) }
+            bookmarks.forEach { to.bookmarks().insert(it.copy(id = 0)) }
+            time.forEach { to.timeSpent().upsert(it) }
+            if (updates.isNotEmpty()) to.updates().insert(updates)
+            val there = to.categories().all()
+            val ids = names.map { c ->
+                there.firstOrNull { it.name.equals(c.name, ignoreCase = true) }?.id ?: to.categories().insert(CategoryEntity(name = c.name, sort = c.sort))
+            }
+            if (ids.isNotEmpty()) to.categories().insertMemberships(ids.map { BookCategoryEntity(key, it) })
+        }
+        from.books().delete(key)
+    }
+
+    /**
+     * Each library keeps its own database: books whose kind belongs to another library (all
+     * comics and anime, the first time 0.6.2 starts) move there, with their history, progress
+     * and categories. Categories left empty by the move go.
+     */
+    suspend fun splitLibraries(): Int {
+        var moved = 0
+        for ((shelf, from) in dbs.all) {
+            val before = from.categories().all()
+            val filled = before.filter { c -> from.categories().memberCount(c.id) > 0 }.map { it.id }.toSet()
+            for (key in from.books().keys()) {
+                val row = from.books().get(key) ?: continue
+                val kind = MediaKind.entries.firstOrNull { it.name == row.kind } ?: MediaKind.NOVEL
+                val belongs = Shelf.of(kind)
+                if (belongs == shelf) continue
+                transfer(key, from, dbs.of(belongs), row)
+                shelfOfKey[key] = belongs
+                moved++
+            }
+            if (moved > 0) {
+                for (id in filled) if (from.categories().memberCount(id) == 0) from.categories().delete(id)
+            }
+        }
+        return moved
     }
 
     private suspend fun register(book: Book) {
         val entry = book.entry
-        val existing = db.books().get(entry.key)
+        val d = db(entry.key)
+        val existing = d.books().get(entry.key)
         // The same file imported again (a download, a restore): keep what the user edited.
-        db.books().upsert(
+        d.books().upsert(
             BookEntity(
                 key = entry.key,
                 title = existing?.title ?: entry.title,
@@ -803,11 +1010,15 @@ class LibraryRepository(
             chaptersFetchedAt = book.chaptersFetchedAt ?: book.addedAt,
             latestChapterAt = book.latestChapterAt,
             kind = MediaKind.entries.firstOrNull { it.name == book.kind } ?: MediaKind.NOVEL,
+            inLibrary = book.inLibrary,
         )
     }
 
     private companion object {
         const val MAX_OPEN_BOOKS = 3
+
+        /** A series opened from Browse is kept this long if it isn't read or added. */
+        const val BROWSED_KEPT_MS = 7L * 24 * 60 * 60 * 1000
         const val MAX_CHAPTERS = 8
 
         /** Between novels when checking the library for new chapters, to go easy on the sites. */

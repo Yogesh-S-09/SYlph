@@ -75,6 +75,26 @@ class PluginRuntime(
         }
     }
 
+    /**
+     * A context with the same browser-like globals plugins get (fetch, timers, cheerio as
+     * `__sylphLibs.cheerio`, URL, TextDecoder …) but no plugin: for other kinds of JavaScript
+     * sources (Paperback's), which add their own runtime on top with [JsEngine.evaluate].
+     */
+    suspend fun engine(storage: KeyValueStore, name: String): JsEngine {
+        val js = QuickJs.create(Dispatchers.Default)
+        try {
+            js.memoryLimit = MEMORY_LIMIT
+            js.maxStackSize = STACK_SIZE
+            val bridge = HostBridge(http, userAgent, storage) { level, message -> log(name, level, message) }
+            bridge.bind(js)
+            for (bytecode in preludeBytecode(js)) js.evaluate<Any?>(bytecode)
+            return JsEngine(name, js, bridge)
+        } catch (e: Throwable) {
+            js.close()
+            throw e
+        }
+    }
+
     /** libs.js and runtime.js, compiled once: every plugin context runs the same bytecode. */
     private suspend fun preludeBytecode(js: QuickJs): List<ByteArray> = preludeLock.withLock {
         prelude ?: listOf("libs.js", "runtime.js").map { file ->
@@ -179,6 +199,59 @@ class LnPlugin internal constructor(
         const val LONG_CALL_MS = 300_000L
     }
 }
+
+/**
+ * A JavaScript context of its own (see [PluginRuntime.engine]). Evaluations run one at a time;
+ * each may `await`, and its requests end with it. Close it when it is no longer needed.
+ */
+class JsEngine internal constructor(
+    private val name: String,
+    private val js: QuickJs,
+    private val bridge: HostBridge,
+) : Closeable {
+    private val mutex = Mutex()
+    @Volatile private var closed = false
+
+    /**
+     * Runs [code] (which may use `await`) and returns its value as a string (null for none).
+     * Errors come back as [SourceException]s with the script's message.
+     */
+    suspend fun evaluate(code: String, file: String = "call.js", timeoutMs: Long = 90_000): String? = mutex.withLock {
+        if (closed) throw SourceException("$name was unloaded. Try again.")
+        bridge.startCall()
+        try {
+            withTimeout(timeoutMs) { js.evaluate<Any?>(code, file, false)?.toString() }
+        } catch (e: TimeoutCancellationException) {
+            throw SourceException("$name took too long to answer", e)
+        } catch (e: QuickJsException) {
+            bridge.refusal?.let { throw SourceException(it, e) }
+            throw SourceException(jsMessage(e.message) ?: "$name failed", e)
+        } finally {
+            bridge.endCall()
+        }
+    }
+
+    /** Why a site refused a request in the last evaluation (a bot check, a block), if one did. */
+    val refusal: String? get() = bridge.refusal
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        engineCloser.launch {
+            mutex.withLock {
+                bridge.endCall()
+                js.close()
+            }
+        }
+    }
+
+    private companion object {
+        val engineCloser = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    }
+}
+
+/** [text] as a JavaScript string literal (for building calls to [JsEngine.evaluate]). */
+fun jsLiteral(text: String): String = jsString(text)
 
 /** A JavaScript error's message for the reader: without "Error: " and the stack's "at …" lines. */
 internal fun jsMessage(raw: String?): String? = raw

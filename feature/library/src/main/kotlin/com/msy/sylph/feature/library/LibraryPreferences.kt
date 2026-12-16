@@ -11,14 +11,18 @@ import kotlinx.coroutines.flow.asStateFlow
 data class LibraryPrefs(
     /** Which library is shown: novels, comics or anime (the Library tab's switcher). */
     val shelf: Shelf = Shelf.NOVELS,
+    /** Libraries in use; the others leave the Library switcher (at least one stays). */
+    val shelves: Set<Shelf> = Shelf.entries.toSet(),
+    /** When the Updates tab was last opened: newer unread updates make its badge. */
+    val updatesSeenAt: Long = 0L,
     /** Unread chapter count on each cover. */
     val showUnreadBadge: Boolean = true,
     /** Downloaded chapter count on web novels' covers. */
-    val showDownloadBadge: Boolean = false,
+    val showDownloadBadge: Boolean = true,
     /** "Local" on EPUBs' covers. */
     val showLocalBadge: Boolean = false,
     /** The book's language on its cover. */
-    val showLanguageBadge: Boolean = false,
+    val showLanguageBadge: Boolean = true,
     /** "Continue" button on each started book's cover. */
     val showContinueButton: Boolean = true,
     /** The "Continue reading" card above the grid. */
@@ -34,7 +38,7 @@ data class LibraryPrefs(
     val sortAscending: Boolean = false,
     /** Seed of the "Random" order; choosing Random again shuffles anew. */
     val randomSeed: Long = 0L,
-    val displayMode: DisplayMode = DisplayMode.COMFORTABLE_GRID,
+    val displayMode: DisplayMode = DisplayMode.COMPACT_GRID,
     /** Books per row in grids, by orientation; 0 = as many as fit. */
     val columnsPortrait: Int = 0,
     val columnsLandscape: Int = 0,
@@ -80,6 +84,8 @@ class LibraryPreferences(context: Context) {
         _prefs.value = next
         prefs.edit()
             .putString("shelf", next.shelf.name)
+            .putStringSet("shelves", next.shelves.map { it.name }.toSet())
+            .putLong("updatesSeenAt", next.updatesSeenAt)
             .putBoolean("showUnreadBadge", next.showUnreadBadge)
             .putBoolean("showDownloadBadge", next.showDownloadBadge)
             .putBoolean("showLocalBadge", next.showLocalBadge)
@@ -113,6 +119,9 @@ class LibraryPreferences(context: Context) {
         val d = LibraryPrefs()
         return LibraryPrefs(
             shelf = prefs.enum("shelf", d.shelf),
+            shelves = prefs.getStringSet("shelves", null)?.mapNotNull { n -> Shelf.entries.firstOrNull { it.name == n } }?.toSet()
+                ?.ifEmpty { null } ?: d.shelves,
+            updatesSeenAt = prefs.getLong("updatesSeenAt", d.updatesSeenAt),
             showUnreadBadge = prefs.getBoolean("showUnreadBadge", d.showUnreadBadge),
             showDownloadBadge = prefs.getBoolean("showDownloadBadge", d.showDownloadBadge),
             showLocalBadge = prefs.getBoolean("showLocalBadge", d.showLocalBadge),

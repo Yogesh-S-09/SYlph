@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,13 +68,13 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.source.tachiyomi.AvailableExtension
-import com.msy.sylph.source.tachiyomi.ExtensionRepository
 import com.msy.sylph.source.tachiyomi.InstalledExtension
 import com.msy.sylph.source.tachiyomi.TachiyomiExtensions
+import com.msy.sylph.source.tachiyomi.imageHeaders
 import eu.kanade.tachiyomi.source.CatalogueSource
-import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
-import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -84,7 +86,22 @@ import kotlinx.coroutines.launch
 
 /** Browse › Extensions for comics: Mihon extensions from the user's repositories. */
 @Composable
-internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, onRefresh: () -> Unit) {
+internal fun ComicExtensionsTab(
+    ext: TachiyomiExtensions,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    /** Languages whose extensions show (the ⋮ menu's Languages). */
+    languages: Set<String> = setOf(SourcePreferences.ALL_LANGUAGES),
+    /** Opens a source's settings (Mihon's ConfigurableSource). */
+    onSettings: (Long) -> Unit = {},
+) {
+    var picking by remember { mutableStateOf<InstalledExtension?>(null) }
+    picking?.let { e ->
+        SettingsSourcePicker(e, onPick = {
+            picking = null
+            onSettings(it)
+        }, onDismiss = { picking = null })
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repositories by ext.repositories.collectAsStateWithLifecycle()
@@ -93,7 +110,6 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
     val busy = remember { mutableStateListOf<String>() }
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<InstalledExtension?>(null) }
-    var removingRepo by remember { mutableStateOf<ExtensionRepository?>(null) }
     var confirm by remember { mutableStateOf<AvailableExtension?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var showNsfw by rememberSaveable { mutableStateOf(false) }
@@ -120,7 +136,7 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
             item {
                 Text(
                     "Comics come from Mihon extensions. Add the address of an extension repository you trust " +
-                        "(it ends in index.min.json), then install the sources you want.",
+                        "(it ends in index.min.json) or a Paperback 0.8 one (versioning.json), then install the sources you want.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -142,14 +158,20 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
                 val update = remember(e, repositories) { ext.updateFor(e) }
                 ExtensionRow(
                     name = e.name,
-                    detail = e.error ?: listOf(e.lang, "v" + e.version, "${e.sources.size} source${if (e.sources.size == 1) "" else "s"}").filter { it.isNotBlank() }.joinToString(" · "),
-                    iconUrl = available.firstOrNull { it.pkg == e.pkg }?.iconUrl,
+                    detail = e.error ?: listOf(e.lang, "v" + e.version, "${e.sources.size} source${if (e.sources.size == 1) "" else "s"}", kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "),
+                    iconUrl = e.iconUrl ?: available.firstOrNull { it.pkg == e.pkg }?.iconUrl,
                     nsfw = e.nsfw,
                     error = e.error != null,
                 ) {
                     when {
                         e.pkg in busy -> CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
                         update != null -> FilledTonalButton(onClick = { install(update) }) { Text("Update") }
+                    }
+                    val configurable = e.sources.filterIsInstance<ConfigurableSource>()
+                    if (configurable.isNotEmpty()) {
+                        IconButton(onClick = { if (configurable.size == 1) onSettings(configurable[0].id) else picking = e }) {
+                            Icon(SylphIcons.Settings, contentDescription = "Settings of ${e.name}")
+                        }
                     }
                     IconButton(onClick = { removing = e }) { Icon(SylphIcons.Delete, contentDescription = "Remove ${e.name}") }
                 }
@@ -176,10 +198,11 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
             val q = query.trim()
             val list = available.filter { e ->
                 installed.none { it.pkg == e.pkg } && (showNsfw || !e.nsfw) &&
+                    SourcePreferences.languageKey(e.lang) in languages &&
                     (q.isEmpty() || e.name.contains(q, true) || e.lang.equals(q, true) || e.sources.any { it.contains(q, true) })
             }
             items(list, key = { "available:" + it.pkg }) { e ->
-                ExtensionRow(e.name, listOf(e.lang, "v" + e.version).joinToString(" · "), e.iconUrl, e.nsfw, false) {
+                ExtensionRow(e.name, listOf(e.lang, "v" + e.version, kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "), e.iconUrl, e.nsfw, false) {
                     if (e.pkg in busy) {
                         CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
                     } else {
@@ -187,24 +210,6 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
                     }
                 }
             }
-        }
-        if (repositories.isNotEmpty()) {
-            item { SectionTitle("Repositories") }
-            items(repositories, key = { "repo:" + it.url }) { r ->
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(SylphIcons.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-                        Text(hostOf(r.url), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            r.error?.let { "Couldn't be read: $it" } ?: "${r.extensions.size} extensions",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (r.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { removingRepo = r }) { Icon(SylphIcons.Delete, contentDescription = "Remove the repository") }
-                }
-            }
-            item { AddRow("Add a repository") { adding = true } }
         }
         if (refreshing) item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp) }
     }
@@ -230,8 +235,13 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
             title = { Text("Install ${e.name}?") },
             text = {
                 Text(
-                    "Mihon extensions are programs that run inside Sylph with its access to the internet and its files. " +
-                        "Install only extensions from repositories you trust, and respect the sites' terms and copyright.",
+                    if (kindOf(e.pkg).isNotEmpty()) {
+                        "Paperback sources are scripts that run in Sylph's JavaScript sandbox: they can reach the internet, not your files. " +
+                            "Install only sources from repositories you trust, and respect the sites' terms and copyright."
+                    } else {
+                        "Mihon extensions are programs that run inside Sylph with its access to the internet and its files. " +
+                            "Install only extensions from repositories you trust, and respect the sites' terms and copyright."
+                    },
                 )
             },
             confirmButton = {
@@ -255,20 +265,6 @@ internal fun ComicExtensionsTab(ext: TachiyomiExtensions, refreshing: Boolean, o
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
-        )
-    }
-    removingRepo?.let { r ->
-        AlertDialog(
-            onDismissRequest = { removingRepo = null },
-            title = { Text("Remove this repository?") },
-            text = { Text("${r.url}\n\nExtensions installed from it stay installed, but won't be updated.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch { ext.removeRepository(r.url) }
-                    removingRepo = null
-                }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { removingRepo = null }) { Text("Cancel") } },
         )
     }
 }
@@ -299,13 +295,13 @@ private fun ExtensionRow(name: String, detail: String, iconUrl: String?, nsfw: B
 }
 
 @Composable
-private fun RepositoryDialog(onDismiss: () -> Unit, onAdd: (String, (String) -> Unit) -> Unit) {
+internal fun RepositoryDialog(onDismiss: () -> Unit, onAdd: (String, (String) -> Unit) -> Unit) {
     var url by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var working by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = { if (!working) onDismiss() },
-        title = { Text("Add a Mihon repository") },
+        title = { Text("Add a repository") },
         text = {
             OutlinedTextField(
                 value = url,
@@ -313,7 +309,7 @@ private fun RepositoryDialog(onDismiss: () -> Unit, onAdd: (String, (String) -> 
                     url = it
                     error = null
                 },
-                label = { Text("Address of index.min.json") },
+                label = { Text("index.min.json or versioning.json address") },
                 singleLine = true,
                 isError = error != null,
                 supportingText = error?.let { { Text(it) } },
@@ -338,11 +334,22 @@ private fun RepositoryDialog(onDismiss: () -> Unit, onAdd: (String, (String) -> 
 
 /** Browse › Sources for comics: the installed Mihon sources by language, pinned first. */
 @Composable
-internal fun ComicSourcesTab(ext: TachiyomiExtensions, prefs: SourcePreferences, onOpenSource: (Long, Boolean) -> Unit, onExtensions: () -> Unit) {
+internal fun ComicSourcesTab(
+    ext: TachiyomiExtensions,
+    prefs: SourcePreferences,
+    onOpenSource: (Long, Boolean) -> Unit,
+    onExtensions: () -> Unit,
+    onSettings: (Long) -> Unit = {},
+) {
     val installed by ext.installed.collectAsStateWithLifecycle()
     val pinned by prefs.pinned.collectAsStateWithLifecycle()
     val lastUsed by prefs.lastUsed.collectAsStateWithLifecycle()
-    val sources = remember(installed) { installed.flatMap { it.sources }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }) }
+    val languages by prefs.comicLanguages.collectAsStateWithLifecycle()
+    val sources = remember(installed, languages, pinned) {
+        installed.flatMap { it.sources }
+            .filter { pin(it) in pinned || SourcePreferences.languageKey(it.language) in languages }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+    }
     val pin: (CatalogueSource) -> String = { "comic:${it.id}" }
     val open: (CatalogueSource, Boolean) -> Unit = { s, latest ->
         prefs.used(pin(s))
@@ -353,12 +360,15 @@ internal fun ComicSourcesTab(ext: TachiyomiExtensions, prefs: SourcePreferences,
     fun SourceRow(s: CatalogueSource) {
         val isPinned = pin(s) in pinned
         Row(Modifier.fillMaxWidth().clickable { open(s, false) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            SourceIcon(null, s.name)
+            SourceIcon(ext.iconUrlFor(s.id), s.name)
             Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                 Text(s.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(sourceLanguageName(s.language), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (s.supportsLatest) TextButton(onClick = { open(s, true) }) { Text("Latest") }
+            if (s is ConfigurableSource) {
+                IconButton(onClick = { onSettings(s.id) }) { Icon(SylphIcons.Settings, contentDescription = "Settings of ${s.name}") }
+            }
             PinButton(isPinned, s.name) { prefs.togglePin(pin(s)) }
         }
     }
@@ -416,12 +426,30 @@ class ComicSourceViewModel(private val novels: TachiyomiNovels, private val sour
         val loading: Boolean = true,
         val end: Boolean = false,
         val error: String? = null,
+        /** The source has search filters. */
+        val hasFilters: Boolean = false,
+        /** Bumped when a filter changes (the filter objects aren't observable). */
+        val filtersVersion: Int = 0,
     )
 
     private val _state = MutableStateFlow(State(mode = if (latest) Mode.LATEST else Mode.POPULAR))
     val state: StateFlow<State> = _state.asStateFlow()
     private var job: Job? = null
     private var source: CatalogueSource? = null
+
+    /** The source's filters as the user set them (searches use them). */
+    var filters: FilterList? = null
+        private set
+
+    fun filtersChanged() = _state.update { it.copy(filtersVersion = it.filtersVersion + 1) }
+
+    /** Lists what the filters choose (with the search words, if any), as Mihon's Filter button does. */
+    fun applyFilters() = show(Mode.SEARCH, _state.value.query)
+
+    fun resetFilters() {
+        filters = source?.getFilterList()
+        filtersChanged()
+    }
 
     init {
         reload()
@@ -448,13 +476,19 @@ class ComicSourceViewModel(private val novels: TachiyomiNovels, private val sour
     private suspend fun fetch(page: Int) {
         val result = runCatching {
             val s = source ?: novels.catalogue(TachiyomiNovels.sourceKey(sourceId)).also { source = it }
+            if (filters == null) filters = runCatching { s.getFilterList() }.getOrDefault(FilterList())
             _state.update {
-                it.copy(name = s.name, supportsLatest = s.supportsLatest, headers = (s as? HttpSource)?.headers?.toMap().orEmpty())
+                it.copy(
+                    name = s.name,
+                    supportsLatest = s.supportsLatest,
+                    headers = s.imageHeaders(),
+                    hasFilters = filters.orEmpty().isNotEmpty(),
+                )
             }
             val st = _state.value
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 when (st.mode) {
-                    Mode.SEARCH -> s.getSearchManga(page, st.query, s.getFilterList())
+                    Mode.SEARCH -> s.getSearchManga(page, st.query, filters ?: s.getFilterList())
                     Mode.LATEST -> s.getLatestUpdates(page)
                     Mode.POPULAR -> s.getPopularManga(page)
                 }
@@ -488,6 +522,7 @@ fun ComicSourceScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var filtering by remember { mutableStateOf(false) }
     BackHandler(enabled = searching || state.mode == ComicSourceViewModel.Mode.SEARCH) {
         if (searching) searching = false else vm.show(ComicSourceViewModel.Mode.POPULAR)
     }
@@ -515,12 +550,23 @@ fun ComicSourceScreen(
                             ),
                         )
                     } else {
-                        Text(if (state.mode == ComicSourceViewModel.Mode.SEARCH) "“${state.query}”" else state.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            when {
+                                state.mode != ComicSourceViewModel.Mode.SEARCH -> state.name
+                                state.query.isBlank() -> "${state.name} · filtered"
+                                else -> "“${state.query}”"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(SylphIcons.ArrowBack, contentDescription = "Back") } },
                 actions = {
                     if (!searching) IconButton(onClick = { searching = true }) { Icon(SylphIcons.Search, contentDescription = "Search") }
+                    if (!searching && state.hasFilters) {
+                        IconButton(onClick = { filtering = true }) { Icon(SylphIcons.Filter, contentDescription = "Filters") }
+                    }
                 },
             )
             if (state.mode != ComicSourceViewModel.Mode.SEARCH && state.supportsLatest) {
@@ -570,6 +616,21 @@ fun ComicSourceScreen(
             }
         }
     }
+
+    val filters = vm.filters
+    if (filtering && filters != null) {
+        ComicFilterSheet(
+            filters = filters,
+            version = state.filtersVersion,
+            onChanged = vm::filtersChanged,
+            onReset = vm::resetFilters,
+            onApply = {
+                filtering = false
+                vm.show(ComicSourceViewModel.Mode.SEARCH, query.trim())
+            },
+            onDismiss = { filtering = false },
+        )
+    }
 }
 
 /** The library key of a series from a Mihon source. */
@@ -578,27 +639,11 @@ fun WebKeyOf(sourceId: Long, url: String) = com.msy.sylph.core.data.WebKey.of(Ta
 
 // ---------------------------------------------------------------------- a series
 
-class ComicEntryViewModel(private val novels: TachiyomiNovels, private val sourceId: Long, private val url: String) : ViewModel() {
-    data class State(val manga: SManga? = null, val chapters: List<SChapter> = emptyList(), val loading: Boolean = true, val error: String? = null)
-
-    private val _state = MutableStateFlow(State())
-    val state: StateFlow<State> = _state.asStateFlow()
-
-    init {
-        load()
-    }
-
-    fun load() {
-        _state.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            runCatching { novels.details(TachiyomiNovels.sourceKey(sourceId), url) }
-                .onSuccess { (m, c) -> _state.value = State(m, c, loading = false) }
-                .onFailure { e -> _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) } }
-        }
-    }
-}
-
-/** A series at a Mihon source: its details and chapters, and Add to library. */
+/**
+ * A series at a Mihon source: its details and chapters are fetched and kept outside the
+ * library, then the normal series page opens (read it, or add it with the heart), as in
+ * TachiyomiSY.
+ */
 @Composable
 fun ComicEntryScreen(
     web: WebNovels,
@@ -610,76 +655,32 @@ fun ComicEntryScreen(
     onBack: () -> Unit,
     onOpenBook: (String) -> Unit,
 ) {
-    val vm = viewModel(key = "comic:$sourceId:$url") { ComicEntryViewModel(novels, sourceId, url) }
-    val state by vm.state.collectAsStateWithLifecycle()
-    val adding by web.adding.collectAsStateWithLifecycle()
-    val keys by web.libraryKeys.collectAsStateWithLifecycle(emptySet())
-    val key = WebKeyOf(sourceId, url)
-    val addState = adding[key]
-    LaunchedEffect(addState) {
-        if (addState is AddState.Done) {
-            web.clear(key)
-            onOpenBook(key)
-        }
+    var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableIntStateOf(0) }
+    LaunchedEffect(attempt) {
+        error = null
+        runCatching { web.openBrowsed(TachiyomiNovels.sourceKey(sourceId), url) }
+            .onSuccess(onOpenBook)
+            .onFailure { error = it.message ?: it.javaClass.simpleName }
     }
-    val manga = state.manga
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(
-                title = { Text(manga?.title?.takeIf { it.isNotBlank() } ?: title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(SylphIcons.ArrowBack, contentDescription = "Back") } },
             )
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                item {
-                    Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        SourceCover(manga?.thumbnail_url ?: cover, title, emptyMap(), Modifier.width(112.dp).aspectRatio(2f / 3f))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(manga?.title?.takeIf { it.isNotBlank() } ?: title, style = MaterialTheme.typography.titleLarge)
-                            listOfNotNull(manga?.author, manga?.artist).distinct().joinToString().takeIf { it.isNotBlank() }?.let {
-                                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            manga?.let { Text(statusText(it.status), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            when {
-                                key in keys -> Button(onClick = { onOpenBook(key) }) { Text("Open in library") }
-                                addState == AddState.Running -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                                    Text("  Adding…")
-                                }
-                                else -> Button(onClick = { web.addToLibrary(TachiyomiNovels.sourceKey(sourceId), url) }, enabled = !state.loading && state.error == null) {
-                                    Icon(SylphIcons.Add, contentDescription = null)
-                                    Text(" Add to library")
-                                }
-                            }
-                            (addState as? AddState.Failed)?.let { Text(it.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
-                }
-                when {
-                    state.loading -> item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
-                    state.error != null -> item {
-                        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(state.error!!, textAlign = TextAlign.Center)
-                            TextButton(onClick = vm::load) { Text("Try again") }
-                        }
-                    }
-                    else -> {
-                        manga?.description?.takeIf { it.isNotBlank() }?.let { d ->
-                            item { Text(d, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 16.dp)) }
-                        }
-                        manga?.genres?.takeIf { it.isNotEmpty() }?.let { g ->
-                            item { Text(g.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(16.dp)) }
-                        }
-                        item { SectionTitle("${state.chapters.size} chapters") }
-                        items(state.chapters.take(MAX_SHOWN), key = { it.url }) { c ->
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                                Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                c.scanlator?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            }
-                        }
-                        if (state.chapters.size > MAX_SHOWN) {
-                            item { Text("… and ${state.chapters.size - MAX_SHOWN} more. Add the series to read them.", modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
-                        }
-                    }
+            Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                SourceCover(cover, title, emptyMap(), Modifier.width(140.dp).aspectRatio(2f / 3f))
+                val e = error
+                if (e == null) {
+                    CircularProgressIndicator()
+                } else {
+                    Text(e, textAlign = TextAlign.Center)
+                    Button(onClick = { attempt++ }) { Text("Try again") }
                 }
             }
         }
@@ -697,3 +698,28 @@ private fun statusText(status: Int) = when (status) {
 }
 
 private const val MAX_SHOWN = 100
+
+/** An extension with several configurable sources (one per language): which one to set up. */
+@Composable
+private fun SettingsSourcePicker(e: InstalledExtension, onPick: (Long) -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Settings of ${e.name}") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                items(e.sources.filterIsInstance<ConfigurableSource>(), key = { it.id }) { s ->
+                    Text(
+                        "${s.name} (${sourceLanguageName(s.language)})",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(s.id) }.padding(vertical = 12.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** "Paperback" for Paperback sources (Mihon extensions need no label). */
+private fun kindOf(pkg: String) = if (pkg.startsWith("paperback.")) "Paperback" else ""
