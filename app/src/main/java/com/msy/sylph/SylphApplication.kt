@@ -2,6 +2,7 @@ package com.msy.sylph
 
 import android.app.Activity
 import android.app.Application
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.webkit.WebSettings
@@ -10,12 +11,17 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import com.msy.sylph.core.data.ComicBackups
+import com.msy.sylph.core.data.LibraryDatabases
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ListeningSession
 import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.data.WebLibrary
 import com.msy.sylph.core.database.SylphDatabase
+import com.msy.sylph.core.model.Shelf
+import com.msy.sylph.data.AppComicBackupHost
 import com.msy.sylph.data.BackupManager
+import com.msy.sylph.data.DownloadService
 import com.msy.sylph.data.StorageFolder
 import com.msy.sylph.data.StorageSettings
 import com.msy.sylph.feature.browse.Browse
@@ -50,7 +56,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -65,18 +73,28 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     val readerSettings: ReaderSettingsStore by lazy { ReaderSettingsStore(this) }
     val libraryPrefs: LibraryPreferences by lazy { LibraryPreferences(this) }
 
-    private val database: SylphDatabase by lazy { SylphDatabase.create(this) }
+    /** Each library's own database (novels, comics, anime). */
+    private val databases: LibraryDatabases by lazy {
+        LibraryDatabases(
+            SylphDatabase.create(this, LibraryDatabases.fileName(Shelf.NOVELS)),
+            SylphDatabase.create(this, LibraryDatabases.fileName(Shelf.COMICS)),
+            SylphDatabase.create(this, LibraryDatabases.fileName(Shelf.ANIME)),
+        )
+    }
     val storageSettings: StorageSettings by lazy { StorageSettings(this) }
     val storage: StorageFolder by lazy { StorageFolder(this, storageSettings) }
     val backups: BackupManager by lazy {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
-        BackupManager(this, database, storage, storageSettings, version)
+        BackupManager(this, databases, storage, storageSettings, version)
     }
+    /** The Comics library as Mihon / TachiyomiSY backups, and theirs (and Aniyomi's) restored into it. */
+    val comicBackups: ComicBackups by lazy { ComicBackups(library, AppComicBackupHost(this, tachiyomi)) }
+
     /** Incognito mode and Downloaded only (More). */
     val modes: ReadingModes by lazy { ReadingModes(this) }
     val library: LibraryRepository by lazy {
         LibraryRepository(
-            database, EpubLibrary(this), java.io.File(filesDir, "covers"), webLibrary,
+            databases, EpubLibrary(this), java.io.File(filesDir, "covers"), webLibrary,
             incognito = { modes.incognito.value },
             local = localMedia,
         )
@@ -115,6 +133,10 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     val pageImages: PageImages by lazy {
         PageImages { page, width ->
             if (page.imageUrl.startsWith(TachiyomiNovels.IMAGE)) return@PageImages decodePage(tachiyomiNovels.image(page.imageUrl), width)
+            // A downloaded comic chapter's page.
+            if (page.imageUrl.startsWith("file:")) {
+                return@PageImages withContext(Dispatchers.IO) { Uri.parse(page.imageUrl).path?.let { decodePage(java.io.File(it).readBytes(), width) } }
+            }
             localMedia.pageBitmap(page.imageUrl, width) ?: withContext(Dispatchers.IO) {
                 val url = page.imageUrl.toHttpUrlOrNull() ?: return@withContext null
                 val request = Request.Builder().url(url).apply { page.headers.forEach { (k, v) -> header(k, v) } }.build()
@@ -207,11 +229,21 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         })
+        // Mihon extensions load first, on their own: comic sources and series pages need them.
+        appScope.launch { withContext(Dispatchers.IO) { runCatching { tachiyomi.loadInstalled() } } }
         // Books imported before the library database existed.
         appScope.launch {
+            // Comics and anime move to their own databases (once, from 0.6.2 on).
+            runCatching { library.splitLibraries() }.onFailure { android.util.Log.e("Sylph", "Splitting the libraries failed", it) }
             library.syncImportedFiles()
             runCatching { library.backfillOnlineInfo() }
-            withContext(Dispatchers.IO) { runCatching { tachiyomi.loadInstalled() } }
+            runCatching { library.forgetStaleBrowsed() }
+        }
+        // While chapters download, a foreground service keeps them going in the background.
+        appScope.launch {
+            library.downloads.map { it.isNotEmpty() }.distinctUntilChanged().collect { busy ->
+                if (busy) DownloadService.start(this@SylphApplication)
+            }
         }
         // A copy of every imported book goes to the storage folder, if one is chosen.
         library.onImported = { key, title -> storage.copyBook(java.io.File(key), title) }

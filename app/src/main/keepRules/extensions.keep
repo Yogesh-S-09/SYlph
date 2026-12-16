@@ -1,0 +1,10 @@
+# Mihon extensions are APKs loaded at run time. Their code calls into libraries Sylph ships
+# (they are compiled against them, not with them), so R8 can't see those uses: without these
+# rules it drops or renames what Sylph itself doesn't use, and extensions fail to load
+# ("couldn't be loaded: InvocationTargetException", or NoSuchMethodError when used).
+# Keep the whole API of every library in the optimization scope that extensions use.
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlinx.serialization.** { *; }
+-keep class androidx.preference.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*

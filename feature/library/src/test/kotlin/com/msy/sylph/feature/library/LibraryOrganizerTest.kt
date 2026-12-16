@@ -66,5 +66,8 @@ class LibraryOrganizerTest {
         val cats = listOf(Category(1, "Fav", 0))
         val tabs = buildTabs(listOf(book("in", categories = setOf(1)), book("out")), cats, LibraryGroup.CATEGORY)
         assertEquals(listOf("Default" to listOf("out"), "Fav" to listOf("in")), tabs.map { t -> t.name to t.books.map { it.key } })
+        // A category with none of this library's books (it holds books of another library) isn't a tab.
+        val other = listOf(Category(1, "Fav", 0), Category(2, "Novels only", 1))
+        assertEquals(listOf("Default", "Fav"), buildTabs(listOf(book("in", categories = setOf(1)), book("out")), other, LibraryGroup.CATEGORY).map { it.name })
     }
 }

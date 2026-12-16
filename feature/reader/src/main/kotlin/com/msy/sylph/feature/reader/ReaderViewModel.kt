@@ -142,11 +142,11 @@ class ReaderViewModel(
     }
 
     fun setBookmarkNote(id: Long, note: String) {
-        viewModelScope.launch { repo.setBookmarkNote(id, note) }
+        viewModelScope.launch { repo.setBookmarkNote(bookKey, id, note) }
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch { repo.deleteBookmark(id) }
+        viewModelScope.launch { repo.deleteBookmark(bookKey, id) }
     }
 
     /** Text at the start of [page], for a bookmark. */

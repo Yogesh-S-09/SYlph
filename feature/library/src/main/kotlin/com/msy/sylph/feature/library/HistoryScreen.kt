@@ -63,8 +63,9 @@ class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
         }
     }
 
-    fun clear() {
-        viewModelScope.launch { repo.clearHistory() }
+    /** Clears the history of one library (the one shown). */
+    fun clear(shelf: Shelf) {
+        viewModelScope.launch { repo.clearHistory(shelf) }
     }
 }
 
@@ -165,7 +166,7 @@ fun HistoryScreen(
             text = { Text("Your reading positions and read marks are kept; only this list is cleared.") },
             confirmButton = {
                 TextButton(onClick = {
-                    vm.clear()
+                    vm.clear(shelf)
                     confirmClear = false
                 }) { Text("Clear") }
             },
@@ -218,8 +219,21 @@ private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onR
     }
 }
 
-private fun dayLabel(at: Long): String = when {
-    DateUtils.isToday(at) -> "Today"
-    DateUtils.isToday(at + DateUtils.DAY_IN_MILLIS) -> "Yesterday"
-    else -> DateFormat.format("EEE, d MMM yyyy", at).toString()
+/** "Today", "Yesterday", "3 days ago" within a week, else the date (as TachiyomiSY groups). */
+internal fun dayLabel(at: Long, now: Long = System.currentTimeMillis()): String {
+    val days = ((startOfDay(now) - startOfDay(at)) / DateUtils.DAY_IN_MILLIS).toInt()
+    return when {
+        days <= 0 -> "Today"
+        days == 1 -> "Yesterday"
+        days < 7 -> "$days days ago"
+        else -> DateFormat.format("EEE, d MMM yyyy", at).toString()
+    }
 }
+
+private fun startOfDay(at: Long): Long = java.util.Calendar.getInstance().apply {
+    timeInMillis = at
+    set(java.util.Calendar.HOUR_OF_DAY, 0)
+    set(java.util.Calendar.MINUTE, 0)
+    set(java.util.Calendar.SECOND, 0)
+    set(java.util.Calendar.MILLISECOND, 0)
+}.timeInMillis

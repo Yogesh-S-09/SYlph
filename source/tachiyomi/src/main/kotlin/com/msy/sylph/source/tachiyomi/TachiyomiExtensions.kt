@@ -32,6 +32,7 @@ import org.json.JSONObject
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.addSingletonFactory
+import uy.kohesive.injekt.api.fullType
 
 /** An extension a repository offers. */
 data class AvailableExtension(
@@ -72,7 +73,12 @@ data class InstalledExtension(
     val signature: String,
     val sources: List<CatalogueSource>,
     val error: String? = null,
-)
+    /** The extension's own logo, taken from its APK (null if it has none). */
+    val icon: File? = null,
+) {
+    /** The logo as an address images load from. */
+    val iconUrl: String? get() = icon?.let { android.net.Uri.fromFile(it).toString() }
+}
 
 /**
  * Mihon extensions (APKs built against Mihon's source API, `tachiyomi.extension`), installed
@@ -91,12 +97,16 @@ class TachiyomiExtensions(
     private val app = context.applicationContext as Application
     private val dir = File(app.filesDir, "tachiyomi").apply { mkdirs() }
     private val apkDir = File(dir, "extensions").apply { mkdirs() }
+    private val iconDir = File(dir, "icons").apply { mkdirs() }
     private val reposFile = File(dir, "repositories.json")
     private val http = http.newBuilder().build()
     private val lock = Mutex()
 
     /** The client extensions get (`network.client`). */
     val network = NetworkHelper(http, userAgent)
+
+    /** Paperback 0.8 sources (JavaScript), installed and listed beside Mihon's. */
+    private val paperback by lazy { PaperbackExtensions(app.filesDir, network.client, userAgent) }
 
     private val _repositories = MutableStateFlow(readRepositories())
     val repositories: StateFlow<List<ExtensionRepository>> = _repositories.asStateFlow()
@@ -118,7 +128,8 @@ class TachiyomiExtensions(
         val list = withContext(Dispatchers.IO) {
             apkDir.listFiles { f -> f.extension == "apk" }.orEmpty().sortedBy { it.name }.map { load(it) }
         }
-        _installed.value = list
+        val scripts = runCatching { paperback.loadAll() }.getOrDefault(emptyList())
+        _installed.value = (list + scripts).sortedBy { it.name.lowercase() }
         _loaded.value = true
     }
 
@@ -169,20 +180,35 @@ class TachiyomiExtensions(
         }
     }
 
-    /** The repository's list: `index.json` (Mihon 0.20+), else the older `index.min.json`. */
+    /**
+     * The repository's list: `index.json` (Mihon 0.20+), else the older `index.min.json`, else
+     * a Paperback repository's `versioning.json`.
+     */
     private suspend fun fetchIndex(base: String): ExtensionRepository = withContext(Dispatchers.IO) {
         runCatching { JSONObject(get(base + "index.json").toString(Charsets.UTF_8)) }.getOrNull()
             ?.takeIf { it.has("extensionList") }
             ?.let { return@withContext RepositoryIndex.parseV2(it, base) }
-        val body = get(base + "index.min.json").toString(Charsets.UTF_8)
-        val array = runCatching { JSONArray(body) }.getOrElse { throw IOException("That address isn't a Mihon extension repository") }
-        ExtensionRepository(base, RepositoryIndex.parse(array, base))
+        val mihon = runCatching { get(base + "index.min.json").toString(Charsets.UTF_8) }
+        mihon.getOrNull()?.let { body -> runCatching { JSONArray(body) }.getOrNull() }
+            ?.let { return@withContext ExtensionRepository(base, RepositoryIndex.parse(it, base)) }
+        val versioning = runCatching { get(base + "versioning.json").toString(Charsets.UTF_8) }.getOrNull()
+            ?: throw mihon.exceptionOrNull()?.takeIf { it is IOException && "answered" !in it.message.orEmpty() }
+                ?: IOException("That address isn't a Mihon or Paperback extension repository")
+        paperback.index(base, versioning)
     }
 
     // ------------------------------------------------------------------ install
 
     /** Downloads, checks and loads [extension]; an update must be signed like the installed one. */
     suspend fun install(extension: AvailableExtension): Result<InstalledExtension> = runCatching {
+        if (paperback.owns(extension.pkg)) {
+            return@runCatching lock.withLock {
+                val final = paperback.install(extension, ::get)
+                _installed.value.firstOrNull { it.pkg == extension.pkg }?.sources?.forEach { (it as? PaperbackCatalogueSource)?.close() }
+                _installed.update { list -> (list.filterNot { it.pkg == extension.pkg } + final).sortedBy { it.name.lowercase() } }
+                final
+            }
+        }
         val bytes = withContext(Dispatchers.IO) { get(extension.apkUrl) }
         lock.withLock {
             withContext(Dispatchers.IO) {
@@ -223,7 +249,12 @@ class TachiyomiExtensions(
 
     suspend fun uninstall(pkg: String) = lock.withLock {
         withContext(Dispatchers.IO) {
-            File(apkDir, "$pkg.apk").apply { setWritable(true) }.delete()
+            if (paperback.owns(pkg)) {
+                _installed.value.firstOrNull { it.pkg == pkg }?.sources?.forEach { (it as? PaperbackCatalogueSource)?.close() }
+                paperback.uninstall(pkg)
+            } else {
+                File(apkDir, "$pkg.apk").apply { setWritable(true) }.delete()
+            }
         }
         _installed.update { list -> list.filterNot { it.pkg == pkg } }
     }
@@ -248,8 +279,9 @@ class TachiyomiExtensions(
         val nsfw = meta?.getInt(META_NSFW, 0) == 1
         val signature = signatureOf(info)
         val lang = info.packageName.split(".").getOrNull(4) ?: ""
+        val icon = iconOf(info.packageName, appInfo, code)
         fun result(sources: List<CatalogueSource>, error: String?) =
-            InstalledExtension(info.packageName, name, version, code, lang, nsfw, signature, sources, error)
+            InstalledExtension(info.packageName, name, version, code, lang, nsfw, signature, sources, error, icon)
 
         if (info.reqFeatures.orEmpty().none { it.name == FEATURE }) return result(emptyList(), "$name isn't a Mihon extension")
         val lib = LibraryVersion.of(version) ?: return result(emptyList(), "$name has no extension library version ($version)")
@@ -275,6 +307,25 @@ class TachiyomiExtensions(
             result(emptyList(), "$name couldn't be loaded: ${e.message ?: e.javaClass.simpleName}")
         }
     }
+
+    /** The APK's launcher icon, saved once per version as `icons/<package>.png`. */
+    private fun iconOf(pkg: String, appInfo: android.content.pm.ApplicationInfo, code: Long): File? = runCatching {
+        val file = File(iconDir, "$pkg-$code.png")
+        if (!file.exists()) {
+            iconDir.listFiles { f -> f.name.startsWith("$pkg-") }?.forEach { it.delete() }
+            val drawable = app.packageManager.getApplicationIcon(appInfo)
+            val size = 96
+            val bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        file
+    }.getOrNull()
+
+    /** A source's extension logo, for lists of sources. */
+    fun iconUrlFor(sourceId: Long): String? = extensionOf(sourceId)?.iconUrl
 
     private fun broken(apk: File, why: String) = InstalledExtension(apk.nameWithoutExtension, apk.nameWithoutExtension, "", 0, "", false, "", emptyList(), why)
 
@@ -340,6 +391,7 @@ class TachiyomiExtensions(
                 a.endsWith("index.min.json") -> a.removeSuffix("index.min.json")
                 a.endsWith("index.json") -> a.removeSuffix("index.json")
                 a.endsWith("repo.json") -> a.removeSuffix("repo.json")
+                a.endsWith("versioning.json") -> a.removeSuffix("versioning.json")
                 else -> a.trimEnd('/') + "/"
             }
         }
@@ -352,6 +404,8 @@ class TachiyomiExtensions(
             if (injektReady) return
             injektReady = true
             Injekt.addSingleton(app)
+            // Mihon's ConfigurableSource reads its preferences through Injekt.get<Context>().
+            Injekt.addSingleton(fullType<Context>(), app)
             Injekt.addSingleton(network)
             Injekt.addSingletonFactory {
                 Json {

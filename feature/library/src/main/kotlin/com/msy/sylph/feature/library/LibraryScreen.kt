@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -77,14 +78,15 @@ import com.msy.sylph.core.data.Category
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.ReadingModes
-import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
+import com.msy.sylph.core.model.Shelf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -99,8 +101,16 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     val books: StateFlow<List<LibraryBook>?> =
         repo.library.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    /** The library shown (each has its own categories). */
+    private val shelf = MutableStateFlow(Shelf.NOVELS)
+
+    fun showShelf(s: Shelf) {
+        shelf.value = s
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val categories: StateFlow<List<Category>> =
-        repo.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        shelf.flatMapLatest { repo.categories(it) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _ui = MutableStateFlow(Ui())
     val ui: StateFlow<Ui> = _ui.asStateFlow()
@@ -171,10 +181,10 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
         }
     }
 
-    fun createCategory(name: String) = launchRepo { repo.createCategory(name) }
-    fun renameCategory(id: Long, name: String) = launchRepo { repo.renameCategory(id, name) }
-    fun deleteCategory(id: Long) = launchRepo { repo.deleteCategory(id) }
-    fun moveCategory(id: Long, by: Int) = launchRepo { repo.moveCategory(id, by) }
+    fun createCategory(name: String) = launchRepo { repo.createCategory(shelf.value, name) }
+    fun renameCategory(id: Long, name: String) = launchRepo { repo.renameCategory(shelf.value, id, name) }
+    fun deleteCategory(id: Long) = launchRepo { repo.deleteCategory(shelf.value, id) }
+    fun moveCategory(id: Long, by: Int) = launchRepo { repo.moveCategory(shelf.value, id, by) }
 
     private fun launchRepo(block: suspend () -> Unit) {
         viewModelScope.launch { block() }
@@ -203,6 +213,7 @@ fun LibraryScreen(
     val categories by vm.categories.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val prefs by preferences.values.collectAsStateWithLifecycle()
+    LaunchedEffect(prefs.shelf) { vm.showShelf(prefs.shelf) }
     val downloadedOnly by modes.downloadedOnly.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -287,7 +298,11 @@ fun LibraryScreen(
             else -> TopAppBar(
                 title = {
                     Column {
-                        Text(prefs.shelf.label)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(prefs.shelf.label)
+                            // As TachiyomiSY: how many books the library holds.
+                            if (prefs.showTabCounts && !list.isNullOrEmpty()) CountPill(list.size, Modifier.padding(start = 10.dp))
+                        }
                         // Tabs hidden: which one this is.
                         if (!prefs.showCategoryTabs && tabs.size > 1 && currentTab != null) {
                             Text(
@@ -309,7 +324,7 @@ fun LibraryScreen(
                             CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
                         } else {
                             IconButton(onClick = vm::checkForNewChapters) {
-                                Icon(SylphIcons.Refresh, contentDescription = "Check web novels for new chapters")
+                                Icon(SylphIcons.Refresh, contentDescription = "Check for new chapters")
                             }
                         }
                     }
@@ -331,7 +346,12 @@ fun LibraryScreen(
                     Tab(
                         selected = pager.currentPage == i,
                         onClick = { scope.launch { pager.animateScrollToPage(i) } },
-                        text = { Text(if (prefs.showTabCounts) "${tab.name} (${tab.books.size})" else tab.name, maxLines = 1) },
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(tab.name, maxLines = 1)
+                                if (prefs.showTabCounts) CountPill(tab.books.size, Modifier.padding(start = 6.dp))
+                            }
+                        },
                     )
                 }
             }
@@ -654,3 +674,16 @@ private val IMPORT_TYPES = arrayOf(
     "application/x-cbr", "application/vnd.comicbook-rar", "application/x-rar-compressed", "application/vnd.rar",
     "audio/*", "video/*", "application/octet-stream",
 )
+
+/** A number in a soft pill, beside the library's name and its tabs (as TachiyomiSY shows them). */
+@Composable
+internal fun CountPill(count: Int, modifier: Modifier = Modifier) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainerHighest, shape = CircleShape, modifier = modifier) {
+        Text(
+            "$count",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+        )
+    }
+}

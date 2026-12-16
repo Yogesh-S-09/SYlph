@@ -129,7 +129,10 @@ internal fun buildTabs(
     val tabs: List<LibraryTab> = when (group) {
         LibraryGroup.CATEGORY -> buildList {
             if (categories.isEmpty() || all.any { b -> b.categoryIds.none { it in categoryIds } }) add(LibraryTab(DEFAULT, "Default", emptyList()))
-            categories.forEach { c -> add(LibraryTab("category:${c.id}", c.name, emptyList(), c.id)) }
+            // Categories are shared by the novels, comics and anime libraries: a library shows
+            // those holding some of its books (all of them while it is empty).
+            categories.filter { c -> all.isEmpty() || all.any { c.id in it.categoryIds } }
+                .forEach { c -> add(LibraryTab("category:${c.id}", c.name, emptyList(), c.id)) }
         }
         LibraryGroup.SOURCE -> all.distinctBy { it.sourceId }
             .map { b -> LibraryTab(sourceTab(b), if (b.sourceId == null) "Local" else b.sourceName ?: b.sourceId!!, emptyList()) }

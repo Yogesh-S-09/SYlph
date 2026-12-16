@@ -1,5 +1,7 @@
 package com.msy.sylph.feature.library
 
+import android.content.Intent
+import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -12,6 +14,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,9 +31,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -43,7 +47,7 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,7 +55,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -80,7 +84,6 @@ import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.model.EntryStatus
 import com.msy.sylph.core.model.Installment
-import com.msy.sylph.core.model.MediaKind
 import com.msy.sylph.core.model.PageBook
 import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.playback.ListenState
@@ -103,12 +106,17 @@ class BookDetailsViewModel(
     val book: StateFlow<LibraryBook?> = repo.book(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, null)
     val chapterProgress: StateFlow<Map<Int, ChapterProgress>> =
         repo.chapterProgress(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-    val categories: StateFlow<List<Category>> = repo.categories.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val categories: StateFlow<List<Category>> = repo.categoriesFor(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val listen: StateFlow<ListenState> = session.state
     val bookmarks: StateFlow<List<Bookmark>> = repo.bookmarks(bookKey).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _chapters = MutableStateFlow<List<Installment>?>(null)
     val chapters: StateFlow<List<Installment>?> = _chapters.asStateFlow()
+
+    private val _genres = MutableStateFlow<List<String>>(emptyList())
+
+    /** The book's genres or tags, from its source or file. */
+    val genres: StateFlow<List<String>> = _genres.asStateFlow()
 
     private val _text = MutableStateFlow(true)
 
@@ -131,7 +139,8 @@ class BookDetailsViewModel(
 
     /** A novel from an online source: its chapters are fetched, and can be downloaded. */
     val online: Boolean = repo.isOnline(bookKey)
-    val sourceName: String? = if (online) repo.onlineSourceName(bookKey) else null
+    /** Read on each redraw: extensions may still be loading when the page opens. */
+    val sourceName: String? get() = if (online) repo.onlineSourceName(bookKey) else null
 
     private val _downloaded = MutableStateFlow<Set<Int>>(emptySet())
     val downloaded: StateFlow<Set<Int>> = _downloaded.asStateFlow()
@@ -153,6 +162,7 @@ class BookDetailsViewModel(
         viewModelScope.launch {
             repo.open(bookKey)
                 .onSuccess {
+                    _genres.value = it.entry.genres
                     _text.value = it !is PageBook && it !is StreamBook
                     _chapters.value = it.installments
                 }
@@ -235,9 +245,16 @@ class BookDetailsViewModel(
         }
     }
 
+    fun setInLibrary(inLibrary: Boolean) {
+        viewModelScope.launch {
+            repo.setInLibrary(bookKey, inLibrary)
+            _message.value = if (inLibrary) "Added to the library" else "Removed from the library (progress kept)"
+        }
+    }
+
     fun webPage(open: (String) -> Unit) {
         viewModelScope.launch {
-            repo.onlineWebUrl(bookKey).onSuccess(open).onFailure { _message.value = it.message ?: "This novel has no web page" }
+            repo.onlineWebUrl(bookKey).onSuccess(open).onFailure { _message.value = it.message ?: "This book has no web page" }
         }
     }
 
@@ -267,7 +284,7 @@ class BookDetailsViewModel(
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch { repo.deleteBookmark(id) }
+        viewModelScope.launch { repo.deleteBookmark(bookKey, id) }
     }
 
     fun setRead(chapters: Collection<Int>, read: Boolean) {
@@ -324,6 +341,7 @@ fun BookDetailsScreen(
     val book by vm.book.collectAsStateWithLifecycle()
     val isText by vm.text.collectAsStateWithLifecycle()
     val chapters by vm.chapters.collectAsStateWithLifecycle()
+    val genres by vm.genres.collectAsStateWithLifecycle()
     val chapterProgress by vm.chapterProgress.collectAsStateWithLifecycle()
     val listen by vm.listen.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
@@ -418,7 +436,7 @@ fun BookDetailsScreen(
                                 var open by remember { mutableStateOf(false) }
                                 IconButton(onClick = { open = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
                                 DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                                    if (vm.online && isText) {
+                                    if (vm.online) {
                                         DropdownMenuItem(
                                             text = { Text("Download the next 10 chapters") },
                                             leadingIcon = { Icon(SylphIcons.Download, contentDescription = null) },
@@ -539,6 +557,7 @@ fun BookDetailsScreen(
                                 book = b,
                                 source = if (vm.online) {
                                     listOfNotNull(
+                                        statusLabel(b.status).takeIf { b.status != EntryStatus.UNKNOWN },
                                         vm.sourceName ?: "Source not installed",
                                         downloaded.size.takeIf { it > 0 }?.let { "$it downloaded" },
                                     ).joinToString(" · ")
@@ -548,8 +567,22 @@ fun BookDetailsScreen(
                                 backdrop = prefs.coverBackdrop,
                                 listening = listeningHere,
                                 onCover = { showCover = true },
-                                onRead = { onRead(null) },
                                 onListen = if (isText) ({ vm.listen() }) else null,
+                                genres = genres,
+                                onLibraryToggle = { vm.setInLibrary(!b.inLibrary) },
+                                onWebView = if (vm.online && onOpenWebPage != null) ({ vm.webPage { url -> onOpenWebPage(url, b.title) } }) else null,
+                                onShare = if (vm.online) {
+                                    {
+                                        vm.webPage { url ->
+                                            val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                                                .putExtra(Intent.EXTRA_SUBJECT, b.title)
+                                                .putExtra(Intent.EXTRA_TEXT, "${b.title}\n$url")
+                                            runCatching { context.startActivity(Intent.createChooser(send, "Share")) }
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
                             )
                         }
                         item(key = "count") {
@@ -575,6 +608,8 @@ fun BookDetailsScreen(
                                 selected = selected,
                                 resume = index == resumeChapter,
                                 listening = listeningHere && listen.installmentIndex == index,
+                                pages = !isText,
+                                onDownload = if (vm.online && index !in downloaded) ({ vm.download(setOf(index)) }) else null,
                                 onClick = {
                                     if (selecting) selection = if (selected) selection - index else selection + index
                                     else onRead(index)
@@ -595,9 +630,9 @@ fun BookDetailsScreen(
 
             // Scrolled past the header: keep "Continue" at hand, like Tachiyomi's resume button.
             val b2 = book
-            val scrolledPast by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 } }
+            // As TachiyomiSY: Resume (or Start) is always there.
             AnimatedVisibility(
-                visible = b2 != null && chapters != null && scrolledPast && !selecting,
+                visible = b2 != null && chapters != null && !selecting,
                 enter = fadeIn() + scaleIn(),
                 exit = fadeOut() + scaleOut(),
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 36.dp, bottom = 16.dp),
@@ -605,7 +640,7 @@ fun BookDetailsScreen(
                 ExtendedFloatingActionButton(
                     onClick = { onRead(null) },
                     icon = { Icon(SylphIcons.Play, contentDescription = null) },
-                    text = { Text(if (b2 != null && (b2.started || b2.readCount > 0)) "Continue · Ch ${b2.continueChapter + 1}" else "Start") },
+                    text = { Text(if (b2 != null && (b2.started || b2.readCount > 0)) "Resume · Ch ${b2.continueChapter + 1}" else "Start") },
                 )
             }
 
@@ -636,7 +671,7 @@ fun BookDetailsScreen(
                                 selection = emptySet()
                             }
                         }
-                        if (vm.online && isText) {
+                        if (vm.online) {
                             BarAction(SylphIcons.Download, "Download") {
                                 vm.download(selection)
                                 selection = emptySet()
@@ -734,9 +769,16 @@ private fun Header(
     backdrop: Boolean,
     listening: Boolean,
     onCover: () -> Unit,
-    onRead: () -> Unit,
     /** Read aloud; null for pages, audiobooks and videos. */
     onListen: (() -> Unit)?,
+    /** The book's genres or tags, from its source or file. */
+    genres: List<String> = emptyList(),
+    /** Adds the book to the library, or takes it out. */
+    onLibraryToggle: () -> Unit = {},
+    /** Opens the book's page at its site (online books). */
+    onWebView: (() -> Unit)? = null,
+    /** Shares the book's web address (online books). */
+    onShare: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val background = MaterialTheme.colorScheme.background
@@ -795,28 +837,17 @@ private fun Header(
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val played = book.kind == MediaKind.AUDIOBOOK || book.kind == MediaKind.VIDEO || book.kind == MediaKind.ANIME
-                Button(onClick = onRead, modifier = Modifier.weight(1f)) {
-                    Icon(if (played) SylphIcons.Play else SylphIcons.Read, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    val unit = if (book.kind == MediaKind.VIDEO || book.kind == MediaKind.ANIME) "Ep" else "Ch"
-                    Text(
-                        when {
-                            book.started || book.readCount > 0 -> "Continue · $unit ${book.continueChapter + 1}"
-                            book.kind == MediaKind.AUDIOBOOK -> "Start listening"
-                            played -> "Start watching"
-                            else -> "Start reading"
-                        },
-                    )
+            // As TachiyomiSY: the actions under the header.
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                // As TachiyomiSY: the heart adds a series read from Browse, or takes it out.
+                if (book.inLibrary) {
+                    HeaderAction(SylphIcons.Favorite, "In library", highlighted = true, onClick = onLibraryToggle)
+                } else {
+                    HeaderAction(SylphIcons.FavoriteBorder, "Add to library", onClick = onLibraryToggle)
                 }
-                if (onListen != null) {
-                    OutlinedButton(onClick = onListen, enabled = !listening) {
-                        Icon(SylphIcons.Listen, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (listening) "Listening" else "Listen")
-                    }
-                }
+                if (onListen != null) HeaderAction(SylphIcons.Listen, if (listening) "Listening" else "Listen", enabled = !listening, onClick = onListen)
+                if (onWebView != null) HeaderAction(SylphIcons.Public, "WebView", onClick = onWebView)
+                if (onShare != null) HeaderAction(SylphIcons.Share, "Share", onClick = onShare)
             }
             book.description?.takeIf { it.isNotBlank() }?.let { description ->
                 Text(
@@ -828,7 +859,32 @@ private fun Header(
                     modifier = Modifier.animateContentSize().clickable { expanded = !expanded },
                 )
             }
+            if (genres.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (genre in genres) {
+                        SuggestionChip(onClick = {}, label = { Text(genre, maxLines = 1) })
+                    }
+                }
+            }
         }
+    }
+}
+
+/** An action under the header, as TachiyomiSY lays them out: an icon over its label. */
+@Composable
+private fun HeaderAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, highlighted: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val color = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        highlighted -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = color)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
     }
 }
 
@@ -851,9 +907,20 @@ private fun ChapterRow(
     listening: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    /** Read page by page (comics): progress is a page, not a share of text. */
+    pages: Boolean = false,
+    /** Downloads this chapter (online books' chapters not on the device). */
+    onDownload: (() -> Unit)? = null,
 ) {
     val read = progress?.read == true
     val partial = progress != null && !read && progress.furthest > 0f
+    // As TachiyomiSY: when the chapter came out, and how far it was read.
+    val date = chapter.uploadedAtEpochMs?.let { DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString() }
+    val where = when {
+        partial && pages -> "Page ${progress!!.blockIndex + 1}"
+        partial -> "${(progress!!.furthest * 100).roundToInt()}%"
+        else -> null
+    }
     ListItem(
         leadingContent = if (showNumber) {
             {
@@ -869,6 +936,7 @@ private fun ChapterRow(
         },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!read && !selected) Box(Modifier.size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
                 if (bookmarked) {
                     Icon(SylphIcons.Bookmark, contentDescription = "Bookmarked", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                 }
@@ -878,29 +946,25 @@ private fun ChapterRow(
         supportingContent = when {
             listening -> { { Text("Listening now", color = MaterialTheme.colorScheme.primary) } }
             resume && !read -> {
-                {
-                    Text(
-                        "Continue here" + if (partial) " · ${(progress!!.furthest * 100).roundToInt()}%" else "",
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
+                { Text(listOfNotNull("Continue here", where, date).joinToString(" · "), color = MaterialTheme.colorScheme.primary) }
             }
             read -> {
                 {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Icon(SylphIcons.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Text("Read")
+                        Text(listOfNotNull("Read", date).joinToString(" · "))
                     }
                 }
             }
             partial -> {
                 {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${(progress!!.furthest * 100).roundToInt()}% read")
-                        LinearProgressIndicator(progress = { progress.furthest }, modifier = Modifier.width(120.dp))
+                        Text(listOfNotNull(date, if (pages) where else "$where read").joinToString(" · "))
+                        if (!pages) LinearProgressIndicator(progress = { progress!!.furthest }, modifier = Modifier.width(120.dp))
                     }
                 }
             }
+            date != null -> { { Text(date) } }
             else -> null
         },
         trailingContent = when {
@@ -910,9 +974,16 @@ private fun ChapterRow(
                     Icon(
                         SylphIcons.DownloadDone,
                         contentDescription = "Downloaded",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp),
                     )
+                }
+            }
+            onDownload != null -> {
+                {
+                    IconButton(onClick = onDownload) {
+                        Icon(SylphIcons.Download, contentDescription = "Download ${chapter.title}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
             else -> null

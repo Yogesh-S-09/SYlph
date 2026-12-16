@@ -166,6 +166,40 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.6.2",
+        listOf(
+            "Novels, Comics and Anime each keep their own database, categories and history",
+            "Backups by library; restoring one replaces only the libraries it holds",
+            "Comics backups for Mihon and TachiyomiSY (.tachibk), and their backups (also Aniyomi's and Anikku's) restored into Comics",
+            "Paperback 0.8 sources: add a Paperback repository and its sources browse, search and read beside Mihon's",
+            "Fix: local audiobooks, PDFs and videos were listed as missing when restoring a backup",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.1",
+        listOf(
+            "Extension settings (the gear) for configurable Mihon sources",
+            "Extension logos in Sources, Feed, Migrate and search",
+            "Extensions ⋮ menu: languages and repositories",
+            "Read a series from Browse without adding it; the heart adds it",
+            "Turn the Novels, Comics or Anime library on or off",
+            "Asks for notification permission when a download or listening starts",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.0",
+        listOf(
+            "Updates tab, as in TachiyomiSY: new chapters by day, with a download button for each",
+            "Comic chapter downloads, read offline (Downloaded only), with a Download queue in More " +
+                "that keeps going in the background",
+            "Comic sources: search filters, global search, migration between sources, and a Feed tab",
+            "Series pages like TachiyomiSY's: In library, WebView, genres, chapter dates, Resume",
+            "Page reader: page slider, and long strip by default for manhwa and webtoons",
+            "Library count pills and joined badges, More laid out like TachiyomiSY, a Tachiyomi theme",
+            "Fix: Mihon extensions load in the release APK (0.5.0's optimizer removed library code they need)",
+        ),
+    ),
+    ChangelogEntry(
         "0.5.0",
         listOf(
             "Novels · Comics · Anime: press Library again to switch libraries; History and Browse follow",

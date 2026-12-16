@@ -22,8 +22,8 @@ android {
         applicationId = "com.msy.sylph"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.6.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -44,6 +44,7 @@ android {
             signingConfig = signingConfigs.findByName("release")
             optimization {
                 enable = true
+                // Libraries Mihon extensions call into are kept whole: see src/main/keepRules/extensions.keep.
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
             }
         }

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.5.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
+  <b>v0.6.2 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
 </p>
 
 ---
@@ -77,8 +77,18 @@
   updates must be signed with the same key as the repository's.
 - Sylph carries **Mihon's own source API** (extension library 1.4 to 1.7, Apache-2.0), so
   current extensions run unchanged. Tested with MangaDex.
-- Browse popular and latest series and search; each series has a page with *Add to library*;
-  chapters open in the page reader.
+- **Paperback 0.8 sources** too: add a Paperback repository (`versioning.json`) the same way.
+  Its sources run in Sylph's JavaScript sandbox and appear beside Mihon's.
+- Browse popular and latest series, search with the source's **filters**, or search **all
+  comic sources** at once; TachiyomiSY's **Feed** tab shows the newest series of the sources
+  you choose.
+- Each series has a page like TachiyomiSY's (In library, WebView, genres, chapter dates,
+  Resume); chapters open in the page reader, which switches to the **long strip** for manhwa
+  and webtoons.
+- **Updates** tab: the new chapters each check finds, by day. **Download** chapters to read
+  offline (Downloaded only), from a series, from Updates, or by the batch; More › **Download
+  queue** shows them, and they keep going in the background.
+- **Migrate** a series to another comic source, keeping read chapters, categories and cover.
 
 ### Web novels
 - **LNReader plugins**: add a plugin repository you trust in *Browse › Extensions* (Sylph
@@ -128,7 +138,10 @@
 - **Incognito mode** (no history or progress kept) and **Downloaded only** (only what is on
   the phone, nothing fetched to read) are switches at the top of *More*, with a banner while on.
 - A **storage folder** you choose on first start, like Mihon: a copy of every imported book
-  and automatic **backups**. Back up or restore by hand in *More → Data and storage*.
+  and automatic **backups**. Back up or restore by hand in *More → Data and storage*, one
+  library or all of them. Novels, Comics and Anime each keep their own database.
+- **Mihon / TachiyomiSY backups both ways:** export Comics as a `.tachibk`, and restore
+  `.tachibk` files from Mihon, TachiyomiSY, Aniyomi or Anikku into Comics.
 
 ### Look and feel
 - 11 app themes (plus Material You on Android 12+), light / dark / system and pure-black AMOLED.
@@ -136,10 +149,10 @@
 
 ## Install
 
-1. Download `Sylph-0.5.0.apk` from the [v0.5.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.5.0).
+1. Download `Sylph-0.6.2.apk` from the [v0.6.2 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.6.2).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1 to 0.4.0? Install 0.5.0 over it; your library and progress are kept.
+Already on 0.1 to 0.5.0? Install 0.6.2 over it; your library and progress are kept.
 
 > From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
 > the previews were signed with, so you don't need to uninstall anything (the earlier note
@@ -199,7 +212,9 @@ reader/epub          Readium-based EPUB import
 reader/local         CBZ / CBR / PDF / audiobook / video files, MP4 chapter reader
 feature/manga        Page reader for comics and PDFs
 feature/player       Video player and audiobook player (Media3)
-source/tachiyomi     Mihon's source API, and loading Mihon extension APKs
+source/tachiyomi     Mihon's source API, and loading Mihon extension APKs (and Paperback sources)
+source/paperback     Paperback 0.8 sources in QuickJS (Paperback's App API)
+core/backup          The .tachibk backup format
 tts/api, tts/android Speech engine contracts and the Android engine
 playback             Media3 session that plays synthesised speech
 source/api           Source / extension contracts (for later online sources)
@@ -220,9 +235,12 @@ More detail: [docs/architecture.md](docs/architecture.md).
   incognito and downloaded-only modes; open / share EPUBs
 - [x] **0.5** — Novels · Comics · Anime libraries; page reader; CBZ / CBR / PDF, audiobooks and
       videos from the phone; Mihon extensions for comics
-- [ ] **0.6** — Aniyomi anime extensions, comic chapter downloads, Komga / Kavita comics, trackers
-- [ ] **0.7** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins, trackers
-- [ ] **0.8** — Windows companion: media keys, now-playing overlay, speech from the PC
+- [x] **0.6** — TachiyomiSY-style comics: Updates tab, chapter downloads and queue, filters,
+      global search, migration and Feed for Mihon sources; extension settings, separate library
+      databases, `.tachibk` backups both ways and Paperback sources (0.6.1–0.6.2)
+- [ ] **0.7** — Aniyomi anime extensions, Komga / Kavita comics, trackers
+- [ ] **0.8** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins
+- [ ] **0.9** — Windows companion: media keys, now-playing overlay, speech from the PC
 - [ ] **1.0** — chapters from the table of contents, images in books, TXT, accessibility
 
 See [docs/development-roadmap.md](docs/development-roadmap.md).

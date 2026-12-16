@@ -4,6 +4,7 @@ package com.msy.sylph.feature.browse
 
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +63,7 @@ import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
+import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.source.lnreader.InstalledPlugin
 import com.msy.sylph.source.lnreader.NovelItem
 import kotlinx.coroutines.Job
@@ -368,7 +369,7 @@ private fun SourceResults(
 
 /** Mihon's migration choice: what to carry over, and Migrate (replace) or Copy (keep both). */
 @Composable
-private fun MigrateDialog(
+internal fun MigrateDialog(
     from: LibraryBook,
     toTitle: String,
     toSource: String,
@@ -416,18 +417,25 @@ private fun OptionRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 /** Browse › Migrate › a source: its books in the library; tap one to find it elsewhere. */
 @Composable
-fun MigrateSourceScreen(web: WebNovels, sourceId: String?, onBack: () -> Unit, onMigrate: (LibraryBook) -> Unit) {
+fun MigrateSourceScreen(
+    web: WebNovels,
+    sourceId: String?,
+    onBack: () -> Unit,
+    onMigrate: (LibraryBook) -> Unit,
+    /** The library being migrated from (its local files, for the Local group). */
+    shelf: Shelf = Shelf.NOVELS,
+) {
     val books by web.libraryBooks.collectAsStateWithLifecycle(emptyList())
-    val list = remember(books, sourceId) {
-        books.filter { it.sourceId == sourceId }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+    val list = remember(books, sourceId, shelf) {
+        books.filter { it.sourceId == sourceId && it.shelf == shelf }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
     }
-    val name = if (sourceId == null) "Local (EPUB files)" else list.firstOrNull()?.sourceName ?: sourceId
+    val name = if (sourceId == null) "Local files" else list.firstOrNull()?.sourceName ?: sourceId
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(Modifier.fillMaxSize()) {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Choose a novel to migrate", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (shelf == Shelf.COMICS) "Choose a series to migrate" else "Choose a novel to migrate", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(name, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 },
