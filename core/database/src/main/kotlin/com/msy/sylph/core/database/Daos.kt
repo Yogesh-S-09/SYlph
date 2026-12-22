@@ -166,6 +166,9 @@ interface ChapterProgressDao {
     @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey")
     fun observe(bookKey: String): Flow<List<ChapterProgressEntity>>
 
+    @Query("DELETE FROM chapter_progress WHERE bookKey = :bookKey")
+    suspend fun deleteBook(bookKey: String)
+
     @Query("SELECT * FROM chapter_progress WHERE bookKey = :bookKey AND chapterIndex = :chapterIndex")
     suspend fun get(bookKey: String, chapterIndex: Int): ChapterProgressEntity?
 
@@ -216,6 +219,9 @@ interface CategoryDao {
 interface BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE bookKey = :bookKey ORDER BY chapterIndex, blockIndex, charOffset")
     fun observe(bookKey: String): Flow<List<BookmarkEntity>>
+
+    @Query("DELETE FROM bookmarks WHERE bookKey = :bookKey")
+    suspend fun deleteBook(bookKey: String)
 
     @Query("SELECT * FROM bookmarks WHERE bookKey = :bookKey ORDER BY chapterIndex, blockIndex, charOffset")
     suspend fun all(bookKey: String): List<BookmarkEntity>
@@ -274,6 +280,9 @@ interface UpdateDao {
 
     @Query("SELECT * FROM updates WHERE bookKey = :bookKey")
     suspend fun forBook(bookKey: String): List<UpdateEntity>
+
+    @Query("DELETE FROM updates WHERE bookKey = :bookKey")
+    suspend fun deleteBook(bookKey: String)
 
     @Query("DELETE FROM updates WHERE bookKey = :bookKey AND chapterIndex = :chapterIndex")
     suspend fun delete(bookKey: String, chapterIndex: Int)

@@ -13,8 +13,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -25,13 +27,18 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -56,6 +63,9 @@ fun MoreScreen(
     onCategories: () -> Unit,
     onStatistics: () -> Unit,
     onData: () -> Unit,
+    onUpdateErrors: () -> Unit = {},
+    /** How many series the library updates couldn't check. */
+    updateErrors: Int = 0,
     onSettings: () -> Unit,
     onAbout: () -> Unit,
     onHelp: () -> Unit,
@@ -88,6 +98,12 @@ fun MoreScreen(
         )
         MoreRow(SylphIcons.Label, "Categories", "Add, rename, reorder and delete library categories", onCategories)
         MoreRow(SylphIcons.Stats, "Statistics", "Time spent reading, listening and watching", onStatistics)
+        MoreRow(
+            SylphIcons.Info,
+            "Library update errors",
+            if (updateErrors == 0) "Failed updates and missing extensions" else "$updateErrors series: failed updates or missing extensions",
+            onUpdateErrors,
+        )
         MoreRow(SylphIcons.Folder, "Data and storage", "Storage folder, backup and restore", onData)
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         MoreRow(SylphIcons.Settings, "Settings", "Appearance and text-to-speech", onSettings)
@@ -101,13 +117,97 @@ fun MoreScreen(
 fun SettingsScreen(
     onAppearance: () -> Unit,
     onSpeech: () -> Unit,
+    onComicReader: () -> Unit = {},
+    /** Chapter swipe: what swiping right and left does (labels), the choices, and choosing. */
+    swipeRight: String = "",
+    swipeLeft: String = "",
+    swipeChoices: List<String> = emptyList(),
+    onSwipe: (right: Boolean, choice: String) -> Unit = { _, _ -> },
+    /** Whether Android shows Sylph's notifications (downloads, library updates, listening). */
+    notificationsOn: Boolean = true,
+    onNotifications: () -> Unit = {},
+    /** The tab Sylph opens on (its label), and choosing it. */
+    startTab: String = "Library",
+    startTabs: List<String> = emptyList(),
+    onStartTab: (String) -> Unit = {},
     /** Libraries in use, and turning one on or off. */
     shelves: Set<Shelf> = Shelf.entries.toSet(),
     onShelf: (Shelf, Boolean) -> Unit = { _, _ -> },
 ) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (!notificationsOn) {
+            MoreRow(
+                SylphIcons.Info,
+                "Notifications are off",
+                "Library updates, downloads and listening show no progress. Tap to allow them",
+                onNotifications,
+            )
+        }
         MoreRow(SylphIcons.Palette, "Appearance", "Theme, dark mode, AMOLED", onAppearance)
         MoreRow(SylphIcons.Listen, "Text-to-speech", "Engine, voice, rate, pitch, timer sound, pronunciation", onSpeech)
+        MoreRow(SylphIcons.Image, "Comic reader", "Default reading mode, rotation, tap zones and crop borders", onComicReader)
+        var choosingSwipe by remember { mutableStateOf(false) }
+        MoreRow(SylphIcons.SwapHoriz, "Chapter swipe", "Right: $swipeRight · Left: $swipeLeft", onClick = { choosingSwipe = true })
+        if (choosingSwipe) {
+            AlertDialog(
+                onDismissRequest = { choosingSwipe = false },
+                title = { Text("Chapter swipe") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        for ((right, current) in listOf(true to swipeRight, false to swipeLeft)) {
+                            Text(
+                                if (right) "Swipe right" else "Swipe left",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                            )
+                            for (choice in swipeChoices) {
+                                Row(
+                                    Modifier.fillMaxWidth().selectable(selected = choice == current, role = Role.RadioButton) { onSwipe(right, choice) }
+                                        .padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    RadioButton(selected = choice == current, onClick = null)
+                                    Text(choice, Modifier.padding(start = 12.dp))
+                                }
+                            }
+                        }
+                        Text(
+                            "In chapter lists and Updates, as in TachiyomiSY.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                },
+                confirmButton = { TextButton(onClick = { choosingSwipe = false }) { Text("Done") } },
+            )
+        }
+        var choosingTab by remember { mutableStateOf(false) }
+        MoreRow(SylphIcons.Library, "Start screen", "$startTab · Back from another tab returns here, then leaves Sylph") { choosingTab = true }
+        if (choosingTab) {
+            AlertDialog(
+                onDismissRequest = { choosingTab = false },
+                title = { Text("Start screen") },
+                text = {
+                    Column {
+                        for (t in startTabs) {
+                            Row(
+                                Modifier.fillMaxWidth().selectable(selected = t == startTab, role = Role.RadioButton) {
+                                    onStartTab(t)
+                                    choosingTab = false
+                                }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(selected = t == startTab, onClick = null)
+                                Text(t, Modifier.padding(start = 12.dp))
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { choosingTab = false }) { Text("Cancel") } },
+            )
+        }
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         Text(
             "Libraries",

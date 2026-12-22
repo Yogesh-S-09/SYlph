@@ -151,6 +151,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Library updates: progress while checking for new chapters, in the background too. -->
+        <service
+            android:name=".data.LibraryUpdateService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Restarts the app after a backup is restored (its own short-lived process). -->
         <activity
             android:name=".data.RestartActivity"

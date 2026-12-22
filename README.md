@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.6.2 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
+  <b>v0.6.7 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
 </p>
 
 ---
@@ -149,10 +149,10 @@
 
 ## Install
 
-1. Download `Sylph-0.6.2.apk` from the [v0.6.2 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.6.2).
+1. Download `Sylph-0.6.7.apk` from the [v0.6.7 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.6.7).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1 to 0.5.0? Install 0.6.2 over it; your library and progress are kept.
+Already on 0.1 to 0.5.0? Install 0.6.7 over it; your library and progress are kept.
 
 > From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
 > the previews were signed with, so you don't need to uninstall anything (the earlier note
@@ -237,7 +237,9 @@ More detail: [docs/architecture.md](docs/architecture.md).
       videos from the phone; Mihon extensions for comics
 - [x] **0.6** — TachiyomiSY-style comics: Updates tab, chapter downloads and queue, filters,
       global search, migration and Feed for Mihon sources; extension settings, separate library
-      databases, `.tachibk` backups both ways and Paperback sources (0.6.1–0.6.2)
+      databases, `.tachibk` backups both ways and Paperback sources (0.6.1–0.6.2); TachiyomiSY's
+      reader menu and settings, continuous long strip, library update notifications and errors,
+      scanlator filter, chapter swipes (0.6.3–0.6.7)
 - [ ] **0.7** — Aniyomi anime extensions, Komga / Kavita comics, trackers
 - [ ] **0.8** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins
 - [ ] **0.9** — Windows companion: media keys, now-playing overlay, speech from the PC

@@ -44,6 +44,9 @@ class AndroidCookieJar : CookieJar {
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         val m = manager ?: return
         cookies.forEach { m.setCookie(url.toString(), it.toString()) }
+        // Written to disk now: phones that kill apps in the background (ColorOS) would lose a
+        // passed Cloudflare check before the WebView saved it on its own.
+        if (cookies.isNotEmpty()) m.flush()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {

@@ -2,6 +2,7 @@ package com.msy.sylph.ui
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -69,6 +71,7 @@ import com.msy.sylph.core.model.PageBook
 import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.core.model.playback.PlaybackStatus
+import com.msy.sylph.data.LibraryUpdateService
 import com.msy.sylph.feature.browse.BrowseScreen
 import com.msy.sylph.feature.browse.ComicEntryScreen
 import com.msy.sylph.feature.browse.ComicRepositoriesScreen
@@ -87,10 +90,13 @@ import com.msy.sylph.feature.browse.WebPageScreen
 import com.msy.sylph.feature.browse.WebSourceScreen
 import com.msy.sylph.feature.library.BookDetailsScreen
 import com.msy.sylph.feature.library.CategoriesScreen
+import com.msy.sylph.feature.library.ChapterSwipeAction
 import com.msy.sylph.feature.library.DownloadQueueScreen
 import com.msy.sylph.feature.library.HistoryScreen
 import com.msy.sylph.feature.library.LibraryScreen
+import com.msy.sylph.feature.library.UpdateErrorsScreen
 import com.msy.sylph.feature.library.UpdatesScreen
+import com.msy.sylph.feature.manga.ComicReaderSettingsScreen
 import com.msy.sylph.feature.manga.PageReaderScreen
 import com.msy.sylph.feature.player.AudiobookScreen
 import com.msy.sylph.feature.player.AudiobookState
@@ -112,6 +118,8 @@ import com.msy.sylph.ui.more.SubScreen
 import com.msy.sylph.ui.settings.AppearanceScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /** Navigation destinations. */
@@ -121,6 +129,8 @@ private data class Reader(val bookKey: String, val chapter: Int?, val block: Int
 private data object AppearanceRoute
 private data object CategoriesRoute
 private data object SpeechRoute
+private data object ComicReaderRoute
+private data object UpdateErrorsRoute
 private data object StatisticsRoute
 private data object DataRoute
 private data object DownloadsRoute
@@ -198,7 +208,7 @@ private val BackStackSaver = listSaver<SnapshotStateList<Any>, String>(
 )
 
 private val SimpleRoutes: Map<String, Any> = mapOf(
-    "home" to Home, "appearance" to AppearanceRoute, "categories" to CategoriesRoute, "speech" to SpeechRoute,
+    "home" to Home, "appearance" to AppearanceRoute, "categories" to CategoriesRoute, "speech" to SpeechRoute, "comic-reader" to ComicReaderRoute, "update-errors" to UpdateErrorsRoute,
     "statistics" to StatisticsRoute, "data" to DataRoute, "about" to AboutRoute, "licenses" to LicensesRoute,
     "privacy" to PrivacyRoute, "downloads" to DownloadsRoute, "settings" to SettingsRoute, "comic-repos" to ComicRepositories,
 )
@@ -312,7 +322,13 @@ fun SylphApp(
     LaunchedEffect(opening) {
         val open = opening ?: return@LaunchedEffect
         while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-        backStack.add(if (open.read) Reader(open.key, null) else Details(open.key))
+        backStack.add(
+            when {
+                open.key == LibraryUpdateService.UPDATE_ERRORS -> UpdateErrorsRoute
+                open.read -> Reader(open.key, null)
+                else -> Details(open.key)
+            },
+        )
         onOpenHandled()
     }
 
@@ -393,6 +409,9 @@ fun SylphApp(
                         chapter = key.chapter,
                         onBack = { backStack.removeLastOrNull() },
                         page = key.block,
+                        onOpenWeb = { url, title -> push(WebPage(url, title)) },
+                        hiddenScanlators = remember(key.bookKey) { app.libraryPrefs.excludedScanlators(key.bookKey) }
+                            .collectAsStateWithLifecycle(emptySet()).value,
                     )
                     else -> ReaderScreen(
                         repo = app.library,
@@ -417,9 +436,36 @@ fun SylphApp(
             entry<SettingsRoute> {
                 SubScreen("Settings", onBack = { backStack.removeLastOrNull() }) {
                     val prefs by app.libraryPrefs.values.collectAsStateWithLifecycle()
+                    // Notifications off (denied, or never answered): a row to turn them on.
+                    var notificationsOn by remember { mutableStateOf(notificationsAllowed(context)) }
+                    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+                        notificationsOn = notificationsAllowed(context)
+                        onPauseOrDispose { }
+                    }
                     SettingsScreen(
+                        notificationsOn = notificationsOn,
+                        onNotifications = {
+                            context.startActivity(
+                                android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName),
+                            )
+                        },
                         onAppearance = { push(AppearanceRoute) },
                         onSpeech = { push(SpeechRoute) },
+                        onComicReader = { push(ComicReaderRoute) },
+                        swipeRight = prefs.swipeRight.label,
+                        swipeLeft = prefs.swipeLeft.label,
+                        swipeChoices = ChapterSwipeAction.entries.map { it.label },
+                        onSwipe = { right, label ->
+                            val action = ChapterSwipeAction.entries.first { it.label == label }
+                            app.libraryPrefs.update { if (right) it.copy(swipeRight = action) else it.copy(swipeLeft = action) }
+                        },
+                        startTab = Tab.entries.firstOrNull { it.name == prefs.startTab }?.label ?: Tab.LIBRARY.label,
+                        startTabs = Tab.entries.map { it.label },
+                        onStartTab = { label ->
+                            val chosen = Tab.entries.first { it.label == label }
+                            app.libraryPrefs.update { it.copy(startTab = chosen.name) }
+                        },
                         shelves = prefs.shelves,
                         onShelf = { shelf, on ->
                             app.libraryPrefs.update { p ->
@@ -438,6 +484,27 @@ fun SylphApp(
             entry<CategoriesRoute> {
                 val shelf = app.libraryPrefs.values.collectAsStateWithLifecycle().value.shelf
                 SubScreen("${shelf.label} categories", onBack = { backStack.removeLastOrNull() }) { CategoriesScreen(app.library, shelf) }
+            }
+            entry<UpdateErrorsRoute> {
+                // Repository lists from before 0.6.5 don't say which source is whose: read them again.
+                LaunchedEffect(Unit) { if (app.tachiyomi.repositoriesLackIds()) runCatching { app.tachiyomi.refreshRepositories() } }
+                val errors by app.libraryUpdater.allErrors.collectAsStateWithLifecycle(emptyList())
+                SubScreen(if (errors.isEmpty()) "Library update errors" else "Library update errors (${errors.size})", onBack = { backStack.removeLastOrNull() }) {
+                    UpdateErrorsScreen(
+                        app.library,
+                        app.libraryUpdater,
+                        onOpenBook = { push(Details(it)) },
+                        onMigrate = if (comicSources.isNotEmpty() || sources.isNotEmpty()) { { key, title -> push(migrateSearch(key, title)) } } else null,
+                        onWebView = { key ->
+                            val source = key.removePrefix("web:").substringBefore(':')
+                            val site = source.removePrefix("tachiyomi.").toLongOrNull()?.let(app.tachiyomiNovels::siteUrl)
+                            if (site != null) push(WebPage(site, app.library.onlineSourceName(key) ?: "Source"))
+                        },
+                    )
+                }
+            }
+            entry<ComicReaderRoute> {
+                SubScreen("Comic reader", onBack = { backStack.removeLastOrNull() }) { ComicReaderSettingsScreen(app.pageSettings) }
             }
             entry<SpeechRoute> {
                 SubScreen("Text-to-speech", onBack = { backStack.removeLastOrNull() }) { SpeechSettingsScreen(app.speechSettings) }
@@ -531,6 +598,7 @@ fun SylphApp(
                     latest = key.latest,
                     onBack = { backStack.removeLastOrNull() },
                     onOpen = { url, title, cover -> push(ComicEntry(key.sourceId, url, title, cover)) },
+                    onWebView = { url, title -> push(WebPage(url, title)) },
                 )
             }
             entry<ComicEntry> { key ->
@@ -594,15 +662,39 @@ private fun HomeScreen(
     app: SylphApplication,
     push: (Any) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf(Tab.LIBRARY) }
-    val listen by app.listening.state.collectAsStateWithLifecycle()
     val libraryPrefs by app.libraryPrefs.values.collectAsStateWithLifecycle()
+    // Sylph opens on the start screen (More › Settings); Back from another tab returns to it,
+    // and Back there leaves the app.
+    val startTab = Tab.entries.firstOrNull { it.name == libraryPrefs.startTab } ?: Tab.LIBRARY
+    var tab by rememberSaveable { mutableStateOf(startTab) }
+    BackHandler(enabled = tab != startTab) { tab = startTab }
+    val homeScope = rememberCoroutineScope()
+    val homeContext = LocalContext.current
+    // As TachiyomiSY's resume: a finished chapter goes on to the next one, and with none left
+    // says so instead of opening the end of the last one again.
+    val resume: (String, Int?) -> Unit = { key, chapter ->
+        homeScope.launch {
+            val book = app.library.book(key).first()
+            val at = chapter ?: app.library.progress(key)?.chapterIndex
+            val readable = book != null && (book.kind == MediaKind.MANGA || book.kind == MediaKind.NOVEL)
+            val finished = at != null && readable && app.library.chapterProgress(key, at)?.read == true
+            when {
+                !finished -> push(Reader(key, at))
+                at!! + 1 < book!!.chapterCount -> push(Reader(key, at + 1))
+                else -> Toast.makeText(homeContext, "No new chapters found", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val listen by app.listening.state.collectAsStateWithLifecycle()
     val audiobook by app.audiobooks.state.collectAsStateWithLifecycle()
     val shelf = libraryPrefs.shelf
     // As TachiyomiSY: the Updates tab counts the unread chapters found since it was last opened.
     val updates by app.library.updates.collectAsStateWithLifecycle(emptyList())
     val unseenUpdates = updates.count { !it.read && it.foundAt > libraryPrefs.updatesSeenAt && Shelf.of(it.kind) == shelf }
-    NotificationPermission(busy = app.library.downloads.collectAsStateWithLifecycle().value.isNotEmpty() || listen.isActive || audiobook.active)
+    NotificationPermission(
+        busy = app.library.downloads.collectAsStateWithLifecycle().value.isNotEmpty() || listen.isActive || audiobook.active ||
+            app.libraryUpdater.progress.collectAsStateWithLifecycle().value != null,
+    )
     LaunchedEffect(tab, updates.size) {
         if (tab == Tab.UPDATES) app.libraryPrefs.update { it.copy(updatesSeenAt = System.currentTimeMillis()) }
     }
@@ -633,7 +725,23 @@ private fun HomeScreen(
                         NavigationBarItem(
                             selected = tab == dest,
                             // Like Mihon forks: Library again switches between novels, comics and anime.
-                            onClick = { if (library && tab == Tab.LIBRARY) switching = true else tab = dest },
+                            // Tapping the tab you're on, as in TachiyomiSY: Library switches libraries,
+                            // Updates opens the download queue, History resumes the last series read.
+                            onClick = {
+                                when {
+                                    tab != dest -> tab = dest
+                                    library -> switching = true
+                                    dest == Tab.UPDATES -> push(DownloadsRoute)
+                                    dest == Tab.HISTORY -> homeScope.launch {
+                                        val last = app.library.history.first().firstOrNull { Shelf.of(it.kind) == shelf }
+                                        if (last == null) {
+                                            Toast.makeText(homeContext, "Nothing read yet", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            resume(last.bookKey, last.chapterIndex)
+                                        }
+                                    }
+                                }
+                            },
                             icon = {
                                 Box {
                                     if (dest == Tab.UPDATES && unseenUpdates > 0) {
@@ -674,19 +782,23 @@ private fun HomeScreen(
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (tab) {
                 Tab.LIBRARY -> LibraryScreen(
+                    updater = app.libraryUpdater,
                     repo = app.library,
                     preferences = app.libraryPrefs,
                     modes = app.modes,
                     onOpenBook = { push(Details(it)) },
-                    onContinue = { push(Reader(it, null)) },
+                    onContinue = { resume(it, null) },
                 )
                 Tab.UPDATES -> UpdatesScreen(
                     app.library,
+                    app.libraryUpdater,
                     shelf = shelf,
                     onOpen = { key, chapter -> push(Reader(key, chapter)) },
                     onOpenBook = { push(Details(it)) },
+                    swipeRight = libraryPrefs.swipeRight,
+                    swipeLeft = libraryPrefs.swipeLeft,
                 )
-                Tab.HISTORY -> HistoryScreen(app.library, onOpen = { key, chapter -> push(Reader(key, chapter)) }, shelf = shelf)
+                Tab.HISTORY -> HistoryScreen(app.library, onOpen = resume, onOpenBook = { push(Details(it)) }, shelf = shelf)
                 Tab.BROWSE -> BrowseScreen(
                     app.browse,
                     app.webNovels,
@@ -711,6 +823,8 @@ private fun HomeScreen(
                         onDownloads = { push(DownloadsRoute) },
                         onCategories = { push(CategoriesRoute) },
                         onStatistics = { push(StatisticsRoute) },
+                        onUpdateErrors = { push(UpdateErrorsRoute) },
+                        updateErrors = app.libraryUpdater.allErrors.collectAsStateWithLifecycle(emptyList()).value.size,
                         onData = { push(DataRoute) },
                         onSettings = { push(SettingsRoute) },
                         onAbout = { push(AboutRoute) },
@@ -799,6 +913,9 @@ private fun MiniPlayer(listen: ListenState, onOpen: () -> Unit, onTogglePause: (
  * Android 13+ hides the notifications of downloads, read-aloud and audiobooks until the app may
  * post them: asked once, the first time one of them starts.
  */
+private fun notificationsAllowed(context: android.content.Context): Boolean =
+    androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+
 @Composable
 private fun NotificationPermission(busy: Boolean) {
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return

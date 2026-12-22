@@ -44,6 +44,9 @@ interface ScriptSource {
     /** Headers covers should be loaded with. */
     val imageHeaders: Map<String, String>
 
+    /** The source's site (for its WebView). */
+    val siteUrl: String?
+
     suspend fun image(url: String): ByteArray
 
     suspend fun webUrl(path: String, isManga: Boolean): String?
@@ -71,6 +74,8 @@ class PaperbackCatalogueSource internal constructor(
     override val lang: String = pb.info.language.ifBlank { "all" }
 
     override val supportsLatest: Boolean = pb.info.intents and PbIntents.HOMEPAGE_SECTIONS != 0
+
+    override val siteUrl: String? = pb.info.websiteBaseURL.takeIf { it.startsWith("http") }
 
     override val imageHeaders: Map<String, String> =
         pb.info.websiteBaseURL.takeIf { it.startsWith("http") }?.let { mapOf("Referer" to it.trimEnd('/') + "/") }.orEmpty()

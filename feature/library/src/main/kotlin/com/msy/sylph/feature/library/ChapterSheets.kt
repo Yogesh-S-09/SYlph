@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -59,8 +60,16 @@ internal fun ChapterOptionsSheet(
     online: Boolean = false,
     /** Downloaded only (More) is on: only downloaded chapters show. */
     downloadedOnly: Boolean = false,
+    /** The series' scanlators, and those hidden (TachiyomiSY's scanlator filter). */
+    scanlators: List<String> = emptyList(),
+    excludedScanlators: Set<String> = emptySet(),
+    onExcludedScanlators: (Set<String>) -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var choosingScanlators by remember { mutableStateOf(false) }
+    if (choosingScanlators) {
+        ScanlatorDialog(scanlators, excludedScanlators, onDone = { onExcludedScanlators(it); choosingScanlators = false }, onDismiss = { choosingScanlators = false })
+    }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         PrimaryTabRow(selectedTabIndex = tab) {
             listOf("Filter", "Sort", "Display").forEachIndexed { i, title ->
@@ -81,6 +90,11 @@ internal fun ChapterOptionsSheet(
                     TriRow("Unread", prefs.chapterFilterUnread) { onChange { p -> p.copy(chapterFilterUnread = p.chapterFilterUnread.next()) } }
                     TriRow("Bookmarked", prefs.chapterFilterBookmarked) {
                         onChange { p -> p.copy(chapterFilterBookmarked = p.chapterFilterBookmarked.next()) }
+                    }
+                    if (scanlators.size > 1) {
+                        TextButton(onClick = { choosingScanlators = true }, modifier = Modifier.padding(horizontal = 4.dp)) {
+                            Text(if (excludedScanlators.isEmpty()) "Scanlators: all" else "Scanlators: ${scanlators.size - excludedScanlators.count { it in scanlators }} of ${scanlators.size}")
+                        }
                     }
                     Text(
                         "Tap once to show only matching chapters, again to hide them.",
@@ -243,5 +257,36 @@ internal fun EditInfoDialog(
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+/** Which scanlators' chapters show (unchecked ones are hidden), as TachiyomiSY's filter. */
+@Composable
+private fun ScanlatorDialog(scanlators: List<String>, excluded: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
+    var hidden by remember { mutableStateOf(excluded.intersect(scanlators.toSet())) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Scanlators") },
+        text = {
+            LazyColumn {
+                items(scanlators) { name ->
+                    val shown = name !in hidden
+                    Row(
+                        Modifier.fillMaxWidth().clickable { hidden = if (shown) hidden + name else hidden - name }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = shown, onCheckedChange = null)
+                        Text(name, Modifier.padding(start = 12.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onDone(hidden) }) { Text("OK") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { hidden = emptySet() }) { Text("Reset") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
     )
 }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -196,7 +197,8 @@ class BookDetailsViewModel(
         if (!online || _updating.value) return
         _updating.value = true
         viewModelScope.launch {
-            repo.refreshOnline(bookKey)
+            // Pulling the page down gets the whole chapter list again, as the source has it now.
+            repo.refreshOnlineFully(bookKey)
                 .onSuccess { added ->
                     repo.open(bookKey).onSuccess {
                         _chapters.value = it.installments
@@ -291,6 +293,11 @@ class BookDetailsViewModel(
         viewModelScope.launch { repo.setChaptersRead(bookKey, chapters, read) }
     }
 
+    /** A chapter swipe's bookmark: one at the chapter's start, or its bookmarks removed. */
+    fun toggleBookmark(chapter: Int, title: String) {
+        viewModelScope.launch { repo.toggleChapterBookmark(bookKey, chapter, title) }
+    }
+
     fun markReadUntil(chapter: Int) {
         viewModelScope.launch { repo.markReadUntil(bookKey, chapter) }
     }
@@ -373,6 +380,7 @@ fun BookDetailsScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showOptions by remember { mutableStateOf(false) }
+    val excludedScanlators by remember(bookKey) { preferences.excludedScanlators(bookKey) }.collectAsStateWithLifecycle(emptySet())
     var showBookmarks by remember { mutableStateOf(false) }
     var showEditInfo by remember { mutableStateOf(false) }
 
@@ -401,7 +409,7 @@ fun BookDetailsScreen(
                             IconButton(onClick = { selection = emptySet() }) { Icon(SylphIcons.Close, contentDescription = "Cancel selection") }
                         },
                         actions = {
-                            val all = visibleChapters(list.orEmpty(), chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly).toSet()
+                            val all = visibleChapters(list.orEmpty(), chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly, excludedScanlators).toSet()
                             IconButton(onClick = { selection = all }) { Icon(SylphIcons.SelectAll, contentDescription = "Select all") }
                             IconButton(onClick = { selection = all - selection }) {
                                 Icon(SylphIcons.InvertSelection, contentDescription = "Invert selection")
@@ -416,13 +424,8 @@ fun BookDetailsScreen(
                         actions = {
                             if (b != null) {
                                 if (vm.online) {
-                                    if (updating) {
-                                        CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        IconButton(onClick = vm::checkForNewChapters) {
-                                            Icon(SylphIcons.Refresh, contentDescription = "Check for new chapters")
-                                        }
-                                    }
+                                    // Pull the page down to check for new chapters (TachiyomiSY).
+                                    if (updating) CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
                                 }
                                 val filtered = prefs.chapterFilterUnread != TriState.OFF || prefs.chapterFilterBookmarked != TriState.OFF ||
                                     (vm.online && (downloadedOnly || prefs.chapterFilterDownloaded != TriState.OFF))
@@ -541,12 +544,12 @@ fun BookDetailsScreen(
                 }
 
                 val resumeChapter = b.continueChapter
-                val visible = visibleChapters(list, chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly)
+                val visible = visibleChapters(list, chapterProgress, bookmarks, prefs, downloaded.takeIf { vm.online }, downloadedOnly, excludedScanlators)
                 val bookmarked = bookmarks.map { it.chapterIndex }.toSet()
                 val listeningHere = listen.entry?.key == bookKey && listen.isListening
                 val headerItems = 2 // header + "n chapters" line
 
-                Box(Modifier.fillMaxSize()) {
+                PullToRefreshBox(isRefreshing = updating, onRefresh = { if (vm.online) vm.checkForNewChapters() }, modifier = Modifier.fillMaxSize()) {
                     LazyColumn(
                         state = listState,
                         contentPadding = PaddingValues(bottom = if (selecting) 112.dp else 24.dp),
@@ -598,6 +601,23 @@ fun BookDetailsScreen(
                         items(visible, key = { list[it].key }) { index ->
                             val chapter = list[index]
                             val selected = index in selection
+                            val read = chapterProgress[index]?.read == true
+                            // TachiyomiSY's chapter swipe (More › Settings › Chapter swipe).
+                            ChapterSwipe(
+                                right = prefs.swipeRight,
+                                left = prefs.swipeLeft,
+                                read = read,
+                                bookmarked = index in bookmarked,
+                                enabled = !selecting,
+                                onAction = { action ->
+                                    when (action) {
+                                        ChapterSwipeAction.READ -> vm.setRead(setOf(index), !read)
+                                        ChapterSwipeAction.BOOKMARK -> vm.toggleBookmark(index, chapter.title)
+                                        ChapterSwipeAction.DOWNLOAD -> if (vm.online && index !in downloaded) vm.download(setOf(index))
+                                        ChapterSwipeAction.DISABLED -> Unit
+                                    }
+                                },
+                            ) {
                             ChapterRow(
                                 index = index,
                                 chapter = chapter,
@@ -616,6 +636,7 @@ fun BookDetailsScreen(
                                 },
                                 onLongClick = { selection = if (selected) selection - index else selection + index },
                             )
+                            }
                         }
                     }
                     ChapterScrollbar(
@@ -630,9 +651,9 @@ fun BookDetailsScreen(
 
             // Scrolled past the header: keep "Continue" at hand, like Tachiyomi's resume button.
             val b2 = book
-            // As TachiyomiSY: Resume (or Start) is always there.
+            // As TachiyomiSY: Resume (or Start) while something is left to read.
             AnimatedVisibility(
-                visible = b2 != null && chapters != null && !selecting,
+                visible = b2 != null && chapters != null && !selecting && (b2.unreadCount > 0 || b2.chapterCount == 0),
                 enter = fadeIn() + scaleIn(),
                 exit = fadeOut() + scaleOut(),
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 36.dp, bottom = 16.dp),
@@ -695,7 +716,12 @@ fun BookDetailsScreen(
         )
     }
     if (showOptions) {
-        ChapterOptionsSheet(prefs, onChange = preferences::update, onDismiss = { showOptions = false }, online = vm.online, downloadedOnly = downloadedOnly)
+        ChapterOptionsSheet(
+            prefs, onChange = preferences::update, onDismiss = { showOptions = false }, online = vm.online, downloadedOnly = downloadedOnly,
+            scanlators = chapters.orEmpty().mapNotNull { it.group }.distinct().sorted(),
+            excludedScanlators = excludedScanlators,
+            onExcludedScanlators = { preferences.setExcludedScanlators(bookKey, it) },
+        )
     }
     if (showBookmarks) {
         BookmarksSheet(
@@ -850,8 +876,11 @@ private fun Header(
                 if (onShare != null) HeaderAction(SylphIcons.Share, "Share", onClick = onShare)
             }
             book.description?.takeIf { it.isNotBlank() }?.let { description ->
+                val shown = remember(description) {
+                    if (SimpleMarkdown.looksLikeMarkdown(description)) SimpleMarkdown.render(description) else androidx.compose.ui.text.AnnotatedString(description)
+                }
                 Text(
-                    description,
+                    shown,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = if (expanded) Int.MAX_VALUE else 4,
@@ -915,7 +944,11 @@ private fun ChapterRow(
     val read = progress?.read == true
     val partial = progress != null && !read && progress.furthest > 0f
     // As TachiyomiSY: when the chapter came out, and how far it was read.
-    val date = chapter.uploadedAtEpochMs?.let { DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString() }
+    // As TachiyomiSY: the date, then the scanlator.
+    val date = listOfNotNull(
+        chapter.uploadedAtEpochMs?.let { DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS).toString() },
+        chapter.group,
+    ).joinToString(" • ").ifEmpty { null }
     val where = when {
         partial && pages -> "Page ${progress!!.blockIndex + 1}"
         partial -> "${(progress!!.furthest * 100).roundToInt()}%"
@@ -1029,6 +1062,8 @@ private fun visibleChapters(
     prefs: LibraryPrefs,
     downloaded: Set<Int>?,
     downloadedOnly: Boolean,
+    /** Scanlators whose chapters are hidden. */
+    excluded: Set<String> = emptySet(),
 ): List<Int> {
     val marked = bookmarks.map { it.chapterIndex }.toSet()
     val onDevice = when {
@@ -1038,7 +1073,8 @@ private fun visibleChapters(
     }
     val shown = chapters.indices.filter { i ->
         prefs.chapterFilterUnread.accepts(progress[i]?.read != true) && prefs.chapterFilterBookmarked.accepts(i in marked) &&
-            onDevice.accepts(downloaded?.contains(i) ?: true)
+            onDevice.accepts(downloaded?.contains(i) ?: true) &&
+            (excluded.isEmpty() || chapters[i].group == null || chapters[i].group !in excluded)
     }
     return if (prefs.chapterSortDescending) shown.reversed() else shown
 }

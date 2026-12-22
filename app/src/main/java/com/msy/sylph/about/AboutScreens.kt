@@ -166,6 +166,59 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.6.7",
+        listOf(
+            "Swipe chapters, as in TachiyomiSY: right to bookmark, left to mark read or unread (More › Settings › Chapter swipe)",
+            "Updates: swipe actions too, and a series' other new chapters of the day fold under its newest",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.6",
+        listOf(
+            "Long strip reads on into the next and previous chapters without stopping, as in TachiyomiSY",
+            "Tall webtoon pages (Asura and others) load in full resolution; smoother scrolling and page turns",
+            "Scanlators shown under each chapter, with a scanlator filter that the reader follows",
+            "Pulling down a series page gets its whole chapter list again from the source",
+            "WebView on a source's Popular / Latest page, and when browsing fails",
+            "Extensions: search at the top, updates in their own group, available ones by language (foldable)",
+            "Update errors: a blocked source stops and its series wait, with WebView and Retry",
+            "Tap Updates again for the download queue, History again to resume reading",
+            "Cloudflare checks passed stay passed after Sylph restarts",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.5",
+        listOf(
+            "Library updates show their progress in a notification (with Cancel), and what is new when they end",
+            "Sources are updated side by side; downloads from different sources run at the same time",
+            "More › Library update errors: series that couldn't be checked, and series whose extension isn't installed (after a restore)",
+            "More › Settings says when notifications are off, and turns them on",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.4",
+        listOf(
+            "Chapter transitions as in TachiyomiSY: swipe or scroll past either end of a chapter into the next or previous one",
+            "More › Settings › Comic reader: default reading mode, rotation, tap zones and crop borders; each series can change them",
+            "More › Settings › Start screen; Back from another tab returns to it, then leaves Sylph",
+            "Pull down to check for new chapters (library, Updates, series page) instead of a refresh button",
+            "History: the cover opens the series; a finished chapter opens the next one, or says there are no new chapters",
+            "Reader: aligned menu, solid status bar, vertical navigator options only when it is on",
+            "Series descriptions show their bold, lists and links; Resume hides once everything is read",
+        ),
+    ),
+    ChangelogEntry(
+        "0.6.3",
+        listOf(
+            "Fix: Comick (and other sources that list a series twice) closed the app while browsing",
+            "Page reader menu as in TachiyomiSY: autoscroll with its interval, Retry all, Boost page, chapter list, WebView",
+            "Reader settings sheet: Reading mode (per-series mode and rotation, tap zones, padding, crop borders, zoom), General and Custom filter",
+            "Long strip with gaps; page number, fullscreen, flash on page change, vertical chapter navigator",
+            "Long tap a page to set it as the cover, share or save it",
+            "Comics .tachibk backups no longer list Paperback repositories",
+        ),
+    ),
+    ChangelogEntry(
         "0.6.2",
         listOf(
             "Novels, Comics and Anime each keep their own database, categories and history",

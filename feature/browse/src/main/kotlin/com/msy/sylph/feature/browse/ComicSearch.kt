@@ -343,7 +343,7 @@ internal fun CoverRow(
     onOpen: (SManga) -> Unit,
 ) {
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(items, key = { it.url }) { m ->
+        items(items.distinctBy { it.url }, key = { it.url }) { m ->
             val title = runCatching { m.title }.getOrDefault("")
             val here = isFrom(m)
             val owned = inLibrary(m)

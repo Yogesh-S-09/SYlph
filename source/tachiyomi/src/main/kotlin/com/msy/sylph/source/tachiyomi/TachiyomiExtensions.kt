@@ -46,6 +46,8 @@ data class AvailableExtension(
     val nsfw: Boolean,
     val repository: String,
     val sources: List<String>,
+    /** Its sources by id (to name the source of a series whose extension isn't installed). */
+    val sourceIds: Map<Long, String> = emptyMap(),
 )
 
 /**
@@ -126,6 +128,8 @@ class TachiyomiExtensions(
     /** Loads the installed extensions (once, at start, off the main thread). */
     suspend fun loadInstalled() = lock.withLock {
         val list = withContext(Dispatchers.IO) {
+            // Installs cut short (the app closed while one downloaded) leave a .tmp behind.
+            dir.listFiles { f -> f.name.endsWith(".apk.tmp") }?.forEach { it.delete() }
             apkDir.listFiles { f -> f.extension == "apk" }.orEmpty().sortedBy { it.name }.map { load(it) }
         }
         val scripts = runCatching { paperback.loadAll() }.getOrDefault(emptyList())
@@ -324,6 +328,16 @@ class TachiyomiExtensions(
         file
     }.getOrNull()
 
+    /**
+     * A source that isn't installed, named from the repositories: its name and the extension
+     * that has it; null if no repository lists it.
+     */
+    fun sourceInRepositories(id: Long): Pair<String, AvailableExtension>? =
+        available().firstNotNullOfOrNull { e -> e.sourceIds[id]?.let { it to e } }
+
+    /** Whether some repository's list predates source ids (Sylph 0.6.5): it needs checking again. */
+    fun repositoriesLackIds(): Boolean = _repositories.value.any { r -> r.extensions.isNotEmpty() && r.extensions.all { it.sourceIds.isEmpty() } && r.extensions.none { it.pkg.startsWith("paperback.") } }
+
     /** A source's extension logo, for lists of sources. */
     fun iconUrlFor(sourceId: Long): String? = extensionOf(sourceId)?.iconUrl
 
@@ -449,8 +463,15 @@ object RepositoryIndex {
             nsfw = o.optInt("nsfw") == 1,
             repository = base,
             sources = (0 until (sources?.length() ?: 0)).mapNotNull { sources?.optJSONObject(it)?.optString("name") },
+            sourceIds = idsOf(sources),
         )
     }.filter { supported(it.version) }
+
+    private fun idsOf(sources: JSONArray?): Map<Long, String> = (0 until (sources?.length() ?: 0)).mapNotNull { i ->
+        val s = sources?.optJSONObject(i) ?: return@mapNotNull null
+        val id = s.optString("id").toLongOrNull() ?: return@mapNotNull null
+        id to s.optString("name")
+    }.toMap()
 
     /** Mihon 0.20's `index.json`: the repository's name and signing key, and full addresses. */
     fun parseV2(o: JSONObject, base: String): ExtensionRepository {
@@ -473,6 +494,7 @@ object RepositoryIndex {
                 nsfw = e.optString("contentWarning") == "CONTENT_WARNING_NSFW",
                 repository = base,
                 sources = (0 until (sources?.length() ?: 0)).mapNotNull { sources?.optJSONObject(it)?.optString("name") }.distinct(),
+                sourceIds = idsOf(sources),
             )
         }.filter { supported(it.version) }
         return ExtensionRepository(
@@ -497,6 +519,7 @@ object RepositoryIndex {
             nsfw = o.optBoolean("nsfw"),
             repository = base,
             sources = o.optJSONArray("sources")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
+            sourceIds = o.optJSONObject("sourceIds")?.let { ids -> ids.keys().asSequence().mapNotNull { k -> k.toLongOrNull()?.let { it to ids.optString(k) } }.toMap() }.orEmpty(),
         )
     }
 
@@ -505,7 +528,8 @@ object RepositoryIndex {
             put(
                 JSONObject().put("name", e.name).put("pkg", e.pkg).put("apkUrl", e.apkUrl).put("iconUrl", e.iconUrl ?: "")
                     .put("lang", e.lang).put("code", e.code).put("version", e.version).put("nsfw", e.nsfw)
-                    .put("sources", JSONArray(e.sources)),
+                    .put("sources", JSONArray(e.sources))
+                    .put("sourceIds", JSONObject().apply { e.sourceIds.forEach { (id, name) -> put(id.toString(), name) } }),
             )
         }
     }

@@ -22,8 +22,8 @@ android {
         applicationId = "com.msy.sylph"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.6.2"
+        versionCode = 14
+        versionName = "0.6.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

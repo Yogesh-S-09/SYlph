@@ -92,7 +92,9 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
             chapters = chapters.asReversed().map { c ->
                 OnlineChapter(
                     path = c.url,
-                    title = listOfNotNull(c.name.takeIf { it.isNotBlank() }, c.scanlator?.takeIf { it.isNotBlank() }?.let { "($it)" }).joinToString(" ").ifBlank { "Chapter" },
+                    // The scanlator shows (and filters) apart, as in TachiyomiSY.
+                    title = c.name.trim().ifBlank { "Chapter" },
+                    scanlator = c.scanlator?.trim()?.takeIf { it.isNotBlank() },
                     number = c.chapter_number.takeIf { it >= 0 },
                     releaseTime = c.date_upload.takeIf { it > 0 }?.toString(),
                     memo = c.memo.takeIf { it.isNotEmpty() }?.toString(),
@@ -140,6 +142,13 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
     }
 
     override fun sourceName(source: String): String? = idOf(source)?.let { extensions.source(it)?.name }
+
+    /** The source's site, for its WebView (Cloudflare checks, sign-ins). */
+    fun siteUrl(id: Long): String? = when (val s = extensions.source(id)) {
+        is HttpSource -> s.baseUrl.takeIf { it.startsWith("http") }
+        is ScriptSource -> s.siteUrl
+        else -> null
+    }
 
     /** The source's extension logo. */
     fun iconUrl(source: String): String? = idOf(source)?.let(extensions::iconUrlFor)
