@@ -129,89 +129,133 @@ internal fun ComicExtensionsTab(
         }
     }
 
-    val updates = remember(installed, repositories) { installed.mapNotNull { ext.updateFor(it) } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        if (repositories.isEmpty()) {
-            item { SectionTitle("Repositories") }
-            item {
-                Text(
-                    "Comics come from Mihon extensions. Add the address of an extension repository you trust " +
-                        "(it ends in index.min.json) or a Paperback 0.8 one (versioning.json), then install the sources you want.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-            }
-            item { AddRow("Add a repository") { adding = true } }
+    val updates = remember(installed, repositories) { installed.mapNotNull { e -> ext.updateFor(e)?.let { e to it } } }
+    // As TachiyomiSY: one search for every group (updates, installed, available).
+    val q = query.trim()
+    fun matches(name: String, lang: String, sources: List<String>) =
+        q.isEmpty() || name.contains(q, true) || lang.equals(q, true) || sources.any { it.contains(q, true) }
+    val shownUpdates = updates.filter { (e, _) -> matches(e.name, e.lang, e.sources.map { it.name }) }
+    val updating = updates.mapTo(HashSet()) { it.first.pkg }
+    val shownInstalled = installed.filter { it.pkg !in updating && matches(it.name, it.lang, it.sources.map { s -> s.name }) }
+    val byLanguage = remember(available, installed, q, showNsfw, languages) {
+        available.filter { e ->
+            installed.none { it.pkg == e.pkg } && (showNsfw || !e.nsfw) &&
+                SourcePreferences.languageKey(e.lang) in languages && matches(e.name, e.lang, e.sources)
+        }.groupBy { it.lang }.toList().sortedWith(compareBy({ it.first != "all" }, { languageLabel(it.first) }))
+    }
+    var collapsed by rememberSaveable { mutableStateOf(listOf<String>()) }
+
+    Column(Modifier.fillMaxSize()) {
+        if (installed.isNotEmpty() || available.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search extensions") },
+                leadingIcon = { Icon(SylphIcons.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    { IconButton(onClick = { query = "" }) { Icon(SylphIcons.Close, contentDescription = "Clear") } }
+                } else {
+                    null
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            )
         }
-        if (updates.isNotEmpty()) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SectionTitle("Updates pending (${updates.size})", Modifier.weight(1f))
-                    TextButton(onClick = { updates.forEach(::install) }) { Text("Update all") }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (repositories.isEmpty()) {
+                item { SectionTitle("Repositories") }
+                item {
+                    Text(
+                        "Comics come from Mihon extensions. Add the address of an extension repository you trust " +
+                            "(it ends in index.min.json) or a Paperback 0.8 one (versioning.json), then install the sources you want.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                 }
+                item { AddRow("Add a repository") { adding = true } }
             }
-        }
-        if (installed.isNotEmpty()) {
-            item { SectionTitle("Installed") }
-            items(installed, key = { "installed:" + it.pkg }) { e ->
-                val update = remember(e, repositories) { ext.updateFor(e) }
-                ExtensionRow(
-                    name = e.name,
-                    detail = e.error ?: listOf(e.lang, "v" + e.version, "${e.sources.size} source${if (e.sources.size == 1) "" else "s"}", kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "),
-                    iconUrl = e.iconUrl ?: available.firstOrNull { it.pkg == e.pkg }?.iconUrl,
-                    nsfw = e.nsfw,
-                    error = e.error != null,
-                ) {
-                    when {
-                        e.pkg in busy -> CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
-                        update != null -> FilledTonalButton(onClick = { install(update) }) { Text("Update") }
+            if (shownUpdates.isNotEmpty()) {
+                item(key = "h:updates") {
+                    Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SectionTitle("Updates pending (${shownUpdates.size})", Modifier.weight(1f))
+                        TextButton(onClick = { shownUpdates.forEach { install(it.second) } }) { Text("Update all") }
                     }
-                    val configurable = e.sources.filterIsInstance<ConfigurableSource>()
-                    if (configurable.isNotEmpty()) {
-                        IconButton(onClick = { if (configurable.size == 1) onSettings(configurable[0].id) else picking = e }) {
-                            Icon(SylphIcons.Settings, contentDescription = "Settings of ${e.name}")
+                }
+                items(shownUpdates, key = { "update:" + it.first.pkg }) { (e, update) ->
+                    ExtensionRow(
+                        name = e.name,
+                        detail = listOf(e.lang, "v" + e.version + " → v" + update.version, kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "),
+                        iconUrl = e.iconUrl ?: update.iconUrl,
+                        nsfw = e.nsfw,
+                        error = false,
+                    ) {
+                        if (e.pkg in busy) {
+                            CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
+                        } else {
+                            FilledTonalButton(onClick = { install(update) }) { Text("Update") }
                         }
                     }
-                    IconButton(onClick = { removing = e }) { Icon(SylphIcons.Delete, contentDescription = "Remove ${e.name}") }
                 }
             }
-        }
-        if (available.isNotEmpty()) {
-            item { SectionTitle("Available") }
-            item {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Find an extension") },
-                    leadingIcon = { Icon(SylphIcons.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
-            item {
-                Row(Modifier.fillMaxWidth().clickable { showNsfw = !showNsfw }.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.Checkbox(checked = showNsfw, onCheckedChange = { showNsfw = it })
-                    Text("Show 18+ extensions", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            val q = query.trim()
-            val list = available.filter { e ->
-                installed.none { it.pkg == e.pkg } && (showNsfw || !e.nsfw) &&
-                    SourcePreferences.languageKey(e.lang) in languages &&
-                    (q.isEmpty() || e.name.contains(q, true) || e.lang.equals(q, true) || e.sources.any { it.contains(q, true) })
-            }
-            items(list, key = { "available:" + it.pkg }) { e ->
-                ExtensionRow(e.name, listOf(e.lang, "v" + e.version, kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "), e.iconUrl, e.nsfw, false) {
-                    if (e.pkg in busy) {
-                        CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
-                    } else {
-                        OutlinedButton(onClick = { confirm = e }) { Text("Install") }
+            if (shownInstalled.isNotEmpty()) {
+                item(key = "h:installed") { SectionTitle("Installed") }
+                items(shownInstalled, key = { "installed:" + it.pkg }) { e ->
+                    ExtensionRow(
+                        name = e.name,
+                        detail = e.error ?: listOf(e.lang, "v" + e.version, "${e.sources.size} source${if (e.sources.size == 1) "" else "s"}", kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "),
+                        iconUrl = e.iconUrl ?: available.firstOrNull { it.pkg == e.pkg }?.iconUrl,
+                        nsfw = e.nsfw,
+                        error = e.error != null,
+                    ) {
+                        if (e.pkg in busy) CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
+                        val configurable = e.sources.filterIsInstance<ConfigurableSource>()
+                        if (configurable.isNotEmpty()) {
+                            IconButton(onClick = { if (configurable.size == 1) onSettings(configurable[0].id) else picking = e }) {
+                                Icon(SylphIcons.Settings, contentDescription = "Settings of ${e.name}")
+                            }
+                        }
+                        IconButton(onClick = { removing = e }) { Icon(SylphIcons.Delete, contentDescription = "Remove ${e.name}") }
                     }
                 }
             }
+            if (available.isNotEmpty()) {
+                item(key = "h:available") { SectionTitle("Available") }
+                item(key = "nsfw") {
+                    Row(Modifier.fillMaxWidth().clickable { showNsfw = !showNsfw }.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = showNsfw, onCheckedChange = { showNsfw = it })
+                        Text("Show 18+ extensions", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                // By language, each group folding away (TachiyomiSY's list).
+                for ((lang, list) in byLanguage) {
+                    val open = lang !in collapsed || q.isNotEmpty()
+                    item(key = "lang:$lang") {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { collapsed = if (lang in collapsed) collapsed - lang else collapsed + lang }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(languageLabel(lang), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                            Text("${list.size}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(if (open) SylphIcons.ArrowUp else SylphIcons.ArrowDown, contentDescription = if (open) "Collapse" else "Expand", modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                    if (open) {
+                        items(list, key = { "available:" + it.pkg }) { e ->
+                            ExtensionRow(e.name, listOf("v" + e.version, kindOf(e.pkg)).filter { it.isNotBlank() }.joinToString(" · "), e.iconUrl, e.nsfw, false) {
+                                if (e.pkg in busy) {
+                                    CircularProgressIndicator(Modifier.padding(horizontal = 12.dp).size(24.dp), strokeWidth = 2.dp)
+                                } else {
+                                    OutlinedButton(onClick = { confirm = e }) { Text("Install") }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (refreshing) item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp) }
         }
-        if (refreshing) item { CircularProgressIndicator(Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp) }
     }
 
     if (adding) {
@@ -499,7 +543,8 @@ class ComicSourceViewModel(private val novels: TachiyomiNovels, private val sour
                 { p ->
                     p.mangas.forEach { novels.remember(sourceId, it) }
                     val known = s.items.mapTo(HashSet()) { it.url }
-                    val fresh = p.mangas.filter { it.url !in known }
+                    // Some sources (Comick) repeat a series within a page: list it once.
+                    val fresh = p.mangas.filter { it.url !in known }.distinctBy { it.url }
                     s.copy(items = s.items + fresh, page = page, loading = false, end = !p.hasNextPage || fresh.isEmpty())
                 },
                 { e -> s.copy(loading = false, error = e.message ?: e.javaClass.simpleName) },
@@ -517,9 +562,13 @@ fun ComicSourceScreen(
     latest: Boolean,
     onBack: () -> Unit,
     onOpen: (url: String, title: String, cover: String?) -> Unit,
+    /** Opens the source's site in the app's WebView (Cloudflare checks, sign-ins). */
+    onWebView: ((url: String, title: String) -> Unit)? = null,
 ) {
     val vm = viewModel(key = "comics:$sourceId:$latest") { ComicSourceViewModel(novels, sourceId, latest) }
     val state by vm.state.collectAsStateWithLifecycle()
+    val site = remember(sourceId) { novels.siteUrl(sourceId) }
+    val openSite: (() -> Unit)? = if (onWebView != null && site != null) { { onWebView(site, state.name) } } else null
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filtering by remember { mutableStateOf(false) }
@@ -567,6 +616,9 @@ fun ComicSourceScreen(
                     if (!searching && state.hasFilters) {
                         IconButton(onClick = { filtering = true }) { Icon(SylphIcons.Filter, contentDescription = "Filters") }
                     }
+                    if (!searching && openSite != null) {
+                        IconButton(onClick = openSite) { Icon(SylphIcons.Public, contentDescription = "Open in WebView") }
+                    }
                 },
             )
             if (state.mode != ComicSourceViewModel.Mode.SEARCH && state.supportsLatest) {
@@ -583,6 +635,8 @@ fun ComicSourceScreen(
                 ) {
                     Text(state.error!!, textAlign = TextAlign.Center)
                     Button(onClick = vm::reload) { Text("Try again") }
+                    // A bot check (Cloudflare) is passed in the WebView, then the source works again.
+                    if (openSite != null) OutlinedButton(onClick = openSite) { Text("Open in WebView") }
                 }
                 else -> LazyVerticalGrid(
                     GridCells.Adaptive(112.dp),
@@ -723,3 +777,10 @@ private fun SettingsSourcePicker(e: InstalledExtension, onPick: (Long) -> Unit, 
 
 /** "Paperback" for Paperback sources (Mihon extensions need no label). */
 private fun kindOf(pkg: String) = if (pkg.startsWith("paperback.")) "Paperback" else ""
+
+/** A language as the extension lists name it: "All languages" for multi-language ones. */
+private fun languageLabel(code: String): String = when (code) {
+    "all", "" -> "All languages"
+    "other" -> "Other"
+    else -> java.util.Locale.forLanguageTag(code).let { l -> l.getDisplayName(l).replaceFirstChar { it.titlecase(l) }.ifBlank { code } }
+}

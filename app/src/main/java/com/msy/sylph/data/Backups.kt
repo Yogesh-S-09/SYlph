@@ -37,7 +37,7 @@ data class BackupInfo(
     val libraries: Set<Shelf> = Shelf.entries.toSet(),
 )
 
-data class BackupBook(val key: String, val id: String, val title: String, val folderName: String?)
+data class BackupBook(val key: String, val id: String, val title: String, val folderName: String?, val source: String? = null)
 
 /** A restore that is ready to apply on restart; [missing] are books whose EPUB was not found. */
 data class StagedRestore(val info: BackupInfo, val missing: List<String>)
@@ -54,6 +54,8 @@ class BackupManager(
     private val storage: StorageFolder,
     private val settings: StorageSettings,
     private val appVersion: String,
+    /** The name of an online book's source, if it is installed. */
+    private val sourceName: (bookKey: String) -> String? = { null },
 ) {
     private val filesDir: File get() = context.filesDir
 
@@ -84,7 +86,9 @@ class BackupManager(
                             val id = if (online) "" else File(key).nameWithoutExtension
                             put(
                                 JSONObject().put("key", key).put("id", id).put("title", title)
-                                    .put("folderName", if (online) null else settings.mirroredName(id)),
+                                    .put("folderName", if (online) null else settings.mirroredName(id))
+                                    // The source's name, so a restore can say which extensions to install.
+                                    .put("source", if (online) sourceName(key) else null),
                             )
                         }
                     },
@@ -254,7 +258,10 @@ class BackupManager(
             includesBooks = o.optBoolean("includesBooks"),
             books = (0 until books.length()).map { i ->
                 val b = books.getJSONObject(i)
-                BackupBook(b.getString("key"), b.getString("id"), b.optString("title"), b.optString("folderName").ifEmpty { null })
+                BackupBook(
+                    b.getString("key"), b.getString("id"), b.optString("title"), b.optString("folderName").ifEmpty { null },
+                    b.optString("source").ifEmpty { null },
+                )
             },
             libraries = o.optJSONArray("libraries")?.let { a ->
                 (0 until a.length()).mapNotNull { i -> Shelf.entries.firstOrNull { it.name == a.optString(i) } }.toSet()

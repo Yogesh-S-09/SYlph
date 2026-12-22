@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -52,6 +51,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.data.Category
 import com.msy.sylph.core.data.LibraryBook
 import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.data.LibraryUpdater
 import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
@@ -91,7 +92,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
+class LibraryViewModel(private val repo: LibraryRepository, private val updater: LibraryUpdater) : ViewModel() {
     data class Ui(
         val importing: Boolean = false,
         val message: String? = null,
@@ -133,12 +134,19 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
 
     fun isOnline(key: String) = repo.isOnline(key)
 
-    /** Checks the online novels for new chapters (they show as unread). */
-    fun checkForNewChapters() {
-        if (_ui.value.updating != null) return
-        _ui.update { it.copy(updating = 0 to 0) }
+    init {
+        // The library update (shared with Updates and its notification) shows here too.
         viewModelScope.launch {
-            val result = repo.refreshAllOnline { done, total -> _ui.update { it.copy(updating = done to total) } }
+            updater.progress.collect { p -> _ui.update { it.copy(updating = p?.let { it.done to it.total }) } }
+        }
+        viewModelScope.launch { updater.results.collect(::report) }
+    }
+
+    /** Checks this library's online books for new chapters (they show as unread). */
+    fun checkForNewChapters() = updater.start(shelf.value)
+
+    private fun report(result: LibraryRepository.OnlineUpdate) {
+        run {
             val found = result.updated.sumOf { it.second }
             val message = buildString {
                 append(
@@ -152,10 +160,10 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
                 if (result.failed.isNotEmpty()) {
                     val (title, why) = result.failed.first()
                     append(". Couldn't check ")
-                    append(if (result.failed.size == 1) "$title: $why" else "${result.failed.size} novels ($title: $why)")
+                    append(if (result.failed.size == 1) "$title: $why" else "${result.failed.size} series ($title: $why). See More › Library update errors")
                 }
             }
-            _ui.update { it.copy(updating = null, message = message) }
+            _ui.update { it.copy(message = message) }
         }
     }
 
@@ -202,13 +210,14 @@ class LibraryViewModel(private val repo: LibraryRepository) : ViewModel() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
+    updater: LibraryUpdater,
     repo: LibraryRepository,
     preferences: LibraryPreferences,
     modes: ReadingModes,
     onOpenBook: (String) -> Unit,
     onContinue: (String) -> Unit,
 ) {
-    val vm: LibraryViewModel = viewModel { LibraryViewModel(repo) }
+    val vm: LibraryViewModel = viewModel { LibraryViewModel(repo, updater) }
     val books by vm.books.collectAsStateWithLifecycle()
     val categories by vm.categories.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
@@ -320,12 +329,10 @@ fun LibraryScreen(
                 actions = {
                     IconButton(onClick = { searching = true }) { Icon(SylphIcons.Search, contentDescription = "Search the library") }
                     if (books.orEmpty().any { !it.isLocal }) {
+                        // Pull the library down to check for new chapters (TachiyomiSY); the
+                        // spinner shows while it checks.
                         if (ui.updating != null) {
                             CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-                        } else {
-                            IconButton(onClick = vm::checkForNewChapters) {
-                                Icon(SylphIcons.Refresh, contentDescription = "Check for new chapters")
-                            }
                         }
                     }
                     IconButton(onClick = { showCategories = true }) { Icon(SylphIcons.Label, contentDescription = "Edit categories") }
@@ -357,7 +364,7 @@ fun LibraryScreen(
             }
         }
 
-        Box(Modifier.fillMaxSize()) {
+        PullToRefreshBox(isRefreshing = ui.updating != null, onRefresh = vm::checkForNewChapters, modifier = Modifier.fillMaxSize()) {
             when {
                 list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 list.isEmpty() -> EmptyLibrary(prefs.shelf, importing = ui.importing, onImport = import)

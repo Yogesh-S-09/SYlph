@@ -297,6 +297,46 @@ class LibraryRepository(
         added
     }
 
+    /**
+     * The series' chapter list exactly as its source has it now (pull to refresh on its page):
+     * progress, read marks, history, bookmarks and updates move with their chapters; those of
+     * chapters the source dropped go. Returns how many chapters are new.
+     */
+    suspend fun refreshOnlineFully(key: String): Result<Int> = runCatching {
+        val online = web ?: error("Online novels can't be updated here")
+        val (stored, moves) = online.refreshAll(key)
+        val d = db(key)
+        d.withTransaction {
+            val progress = d.chapterProgress().all(key)
+            val history = d.history().all(key)
+            val marks = d.bookmarks().all(key)
+            val updates = d.updates().forBook(key)
+            val resume = d.progress().get(key)
+            d.chapterProgress().deleteBook(key)
+            d.history().deleteBook(key)
+            d.bookmarks().deleteBook(key)
+            d.updates().deleteBook(key)
+            progress.forEach { p -> moves[p.chapterIndex]?.let { d.chapterProgress().upsert(p.copy(chapterIndex = it)) } }
+            history.forEach { h -> moves[h.chapterIndex]?.let { d.history().upsert(h.copy(chapterIndex = it)) } }
+            marks.forEach { b -> moves[b.chapterIndex]?.let { d.bookmarks().insert(b.copy(id = 0, chapterIndex = it)) } }
+            val kept = updates.mapNotNull { u -> moves[u.chapterIndex]?.let { u.copy(chapterIndex = it) } }
+            if (kept.isNotEmpty()) d.updates().insert(kept)
+            if (resume != null) {
+                val to = moves[resume.chapterIndex] ?: resume.chapterIndex.coerceAtMost((stored.novel.chapters.size - 1).coerceAtLeast(0))
+                d.progress().upsert(resume.copy(chapterIndex = to))
+            }
+        }
+        val known = moves.values.toSet()
+        val fresh = stored.novel.chapters.indices.filterNot { it in known }
+        upsertOnline(key, stored, fresh.size, addToLibrary = false)
+        if (fresh.isNotEmpty() && moves.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            d.updates().insert(fresh.map { i -> UpdateEntity(key, i, stored.novel.chapters[i].title, now) })
+        }
+        forget(key)
+        fresh.size.takeIf { moves.isNotEmpty() } ?: 0
+    }
+
     /** New chapters come after the known ones ([WebLibrary.merge]): the last [added] are new. */
     private suspend fun recordUpdates(key: String, chapters: List<OnlineChapter>, added: Int) {
         if (added <= 0) return
@@ -340,25 +380,6 @@ class LibraryRepository(
         /** Titles of novels that couldn't be checked, and why. */
         val failed: List<Pair<String, String>>,
     )
-
-    /** Checks every online novel in the library for new chapters, one after another, gently. */
-    suspend fun refreshAllOnline(onProgress: (done: Int, total: Int) -> Unit): OnlineUpdate {
-        val novels = library.first().filter { isOnline(it.key) }
-        val updated = ArrayList<Pair<String, Int>>()
-        val failed = ArrayList<Pair<String, String>>()
-        onProgress(0, novels.size)
-        for ((i, book) in novels.withIndex()) {
-            if (i > 0) delay(UPDATE_PAUSE_MS)
-            refreshOnline(book.key)
-                .onSuccess { added -> if (added > 0) updated += book.title to added }
-                .onFailure { e ->
-                    if (e is CancellationException) throw e
-                    failed += book.title to (e.message ?: "the source failed")
-                }
-            onProgress(i + 1, novels.size)
-        }
-        return OnlineUpdate(novels.size, updated, failed)
-    }
 
     /** What is kept of an online novel: where it comes from, and its chapter count. */
     suspend fun onlineInfo(key: String): WebLibrary.Stored? = web?.stored(key)
@@ -428,6 +449,9 @@ class LibraryRepository(
             ),
         )
     }
+
+    /** The web page of an online book's chapter; null for files on the phone. */
+    suspend fun chapterWebUrl(key: String, chapterIndex: Int): String? = web?.chapterWebUrl(key, chapterIndex)
 
     /** Fetches the covers of online books that have none (after a restore). */
     suspend fun fetchMissingCovers(keys: Collection<String>) {
@@ -593,6 +617,25 @@ class LibraryRepository(
     fun bookmarks(key: String): Flow<List<Bookmark>> = flow { emitAll(db(key).bookmarks().observe(key)) }.map { rows ->
         rows.map { Bookmark(it.id, it.chapterIndex, it.blockIndex, it.charOffset, it.snippet, it.note, it.createdAt) }
     }
+
+    /**
+     * A chapter's bookmark, as a chapter list's swipe sets it: one at its start, or (if it has
+     * any) its bookmarks removed. Returns whether the chapter is bookmarked now.
+     */
+    suspend fun toggleChapterBookmark(key: String, chapterIndex: Int, title: String): Boolean {
+        val d = db(key)
+        val marks = d.bookmarks().all(key).filter { it.chapterIndex == chapterIndex }
+        if (marks.isNotEmpty()) {
+            marks.forEach { d.bookmarks().delete(it.id) }
+            return false
+        }
+        addBookmark(key, chapterIndex, 0, 0, title, "")
+        return true
+    }
+
+    /** Whether the chapter has a bookmark. */
+    suspend fun isChapterBookmarked(key: String, chapterIndex: Int): Boolean =
+        db(key).bookmarks().all(key).any { it.chapterIndex == chapterIndex }
 
     suspend fun addBookmark(key: String, chapterIndex: Int, blockIndex: Int, charOffset: Int, snippet: String, note: String) {
         val d = db(key)

@@ -2,6 +2,7 @@ package com.msy.sylph
 
 import android.app.Activity
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,14 +15,17 @@ import coil3.request.crossfade
 import com.msy.sylph.core.data.ComicBackups
 import com.msy.sylph.core.data.LibraryDatabases
 import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.data.LibraryUpdater
 import com.msy.sylph.core.data.ListeningSession
 import com.msy.sylph.core.data.ReadingModes
 import com.msy.sylph.core.data.WebLibrary
 import com.msy.sylph.core.database.SylphDatabase
+import com.msy.sylph.core.model.Page
 import com.msy.sylph.core.model.Shelf
 import com.msy.sylph.data.AppComicBackupHost
 import com.msy.sylph.data.BackupManager
 import com.msy.sylph.data.DownloadService
+import com.msy.sylph.data.LibraryUpdateService
 import com.msy.sylph.data.StorageFolder
 import com.msy.sylph.data.StorageSettings
 import com.msy.sylph.feature.browse.Browse
@@ -36,6 +40,7 @@ import com.msy.sylph.feature.library.LibraryPreferences
 import com.msy.sylph.feature.manga.PageImages
 import com.msy.sylph.feature.manga.PageReaderSettings
 import com.msy.sylph.feature.manga.decodePage
+import com.msy.sylph.feature.manga.decodePageParts
 import com.msy.sylph.feature.player.AudiobookHost
 import com.msy.sylph.feature.player.Audiobooks
 import com.msy.sylph.feature.reader.ReaderSettingsStore
@@ -85,8 +90,22 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     val storage: StorageFolder by lazy { StorageFolder(this, storageSettings) }
     val backups: BackupManager by lazy {
         val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
-        BackupManager(this, databases, storage, storageSettings, version)
+        BackupManager(this, databases, storage, storageSettings, version, sourceName = { key -> webLibrary.sourceName(key) })
     }
+    /** Library updates (pull to refresh), shown in a notification while they run. */
+    val libraryUpdater: LibraryUpdater by lazy {
+        LibraryUpdater(library, appScope, java.io.File(filesDir, "update-errors.json"), extensionsReady = tachiyomi.loaded,
+            repositoriesChanged = tachiyomi.repositories,
+            repositoryName = { source ->
+                source.removePrefix("tachiyomi.").toLongOrNull()?.let(tachiyomi::sourceInRepositories)?.let { (name, ext) ->
+                    if (name.equals(ext.name, ignoreCase = true)) name else "$name (${ext.name} extension)"
+                }
+            },
+        ) {
+            LibraryUpdateService.start(this)
+        }
+    }
+
     /** The Comics library as Mihon / TachiyomiSY backups, and theirs (and Aniyomi's) restored into it. */
     val comicBackups: ComicBackups by lazy { ComicBackups(library, AppComicBackupHost(this, tachiyomi)) }
 
@@ -131,19 +150,31 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
 
     /** Pictures for the page reader: comic archives and PDFs here, web pages through [http]. */
     val pageImages: PageImages by lazy {
-        PageImages { page, width ->
-            if (page.imageUrl.startsWith(TachiyomiNovels.IMAGE)) return@PageImages decodePage(tachiyomiNovels.image(page.imageUrl), width)
-            // A downloaded comic chapter's page.
-            if (page.imageUrl.startsWith("file:")) {
-                return@PageImages withContext(Dispatchers.IO) { Uri.parse(page.imageUrl).path?.let { decodePage(java.io.File(it).readBytes(), width) } }
-            }
-            localMedia.pageBitmap(page.imageUrl, width) ?: withContext(Dispatchers.IO) {
-                val url = page.imageUrl.toHttpUrlOrNull() ?: return@withContext null
-                val request = Request.Builder().url(url).apply { page.headers.forEach { (k, v) -> header(k, v) } }.build()
-                http.newCall(request).execute().use { r -> if (r.isSuccessful) decodePage(r.body.bytes(), width) else throw IOException("The site answered ${r.code}") }
-            }
+        object : PageImages {
+            override suspend fun bitmap(page: Page, maxWidth: Int): Bitmap? =
+                if (isRemote(page)) pageBytes(page)?.let { decodePage(it, maxWidth) } else localMedia.pageBitmap(page.imageUrl, maxWidth)
+
+            override suspend fun parts(page: Page, maxWidth: Int): List<Bitmap>? =
+                if (isRemote(page)) pageBytes(page)?.let { decodePageParts(it, maxWidth) } else bitmap(page, maxWidth)?.let(::listOf)
         }
     }
+
+    /** Pages from sources, downloads and the web (not CBZ / PDF files on the phone). */
+    private fun isRemote(page: Page) =
+        page.imageUrl.startsWith(TachiyomiNovels.IMAGE) || page.imageUrl.startsWith("file:") || page.imageUrl.startsWith("http")
+
+    /** A page's picture as it is stored or served. */
+    private suspend fun pageBytes(page: Page): ByteArray? {
+        if (page.imageUrl.startsWith(TachiyomiNovels.IMAGE)) return tachiyomiNovels.image(page.imageUrl)
+        // A downloaded comic chapter's page.
+        if (page.imageUrl.startsWith("file:")) return withContext(Dispatchers.IO) { Uri.parse(page.imageUrl).path?.let { java.io.File(it).readBytes() } }
+        return withContext(Dispatchers.IO) {
+            val url = page.imageUrl.toHttpUrlOrNull() ?: return@withContext null
+            val request = Request.Builder().url(url).apply { page.headers.forEach { (k, v) -> header(k, v) } }.build()
+            http.newCall(request).execute().use { r -> if (r.isSuccessful) r.body.bytes() else throw IOException("The site answered ${r.code}") }
+        }
+    }
+
     val browse: Browse by lazy { Browse(this, catalogues, library, http, appScope) }
 
     /**

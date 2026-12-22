@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.msy.sylph.SylphApplication
 import com.msy.sylph.core.backup.TachiBackupCodec
+import com.msy.sylph.core.data.TachiPreview
 import com.msy.sylph.core.data.TachiRestoreResult
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.designsystem.logo.SylphLogo
@@ -86,7 +87,7 @@ private class RestoreFlow {
     var staged by mutableStateOf<StagedRestore?>(null)
     var busy by mutableStateOf<String?>(null)
     /** A Mihon / TachiyomiSY / Aniyomi / Anikku backup to merge into Comics. */
-    var tachi by mutableStateOf<Uri?>(null)
+    var tachi by mutableStateOf<Pair<Uri, TachiPreview>?>(null)
     var tachiResult by mutableStateOf<TachiRestoreResult?>(null)
 }
 
@@ -105,8 +106,12 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
         scope.launch {
             flow.busy = "Reading the backup…"
             if (withContext(Dispatchers.IO) { isTachiBackup(context, uri) }) {
+                val preview = runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { app.comicBackups.inspect(it) } ?: error("Cannot open the file")
+                }
                 flow.busy = null
-                flow.tachi = uri
+                preview.onSuccess { flow.tachi = uri to it }
+                    .onFailure { Toast.makeText(context, it.message ?: "Not a backup Sylph can read", Toast.LENGTH_LONG).show() }
                 return@launch
             }
             app.backups.inspect(uri)
@@ -185,14 +190,27 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
         )
     }
 
-    flow.tachi?.let { uri ->
+    flow.tachi?.let { (uri, preview) ->
         AlertDialog(
             onDismissRequest = { flow.tachi = null },
             title = { Text("Restore into Comics?") },
             text = {
-                Text(
-                    "This is a Mihon, TachiyomiSY, Aniyomi or Anikku backup. Its series, chapters read, history, categories, extension repositories and extension settings are added to the Comics library; what is already there stays. Anime entries wait for anime sources (Sylph 0.7).",
-                )
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        listOfNotNull(
+                            "${preview.series} series",
+                            preview.categories.takeIf { it > 0 }?.let { "$it categor${if (it == 1) "y" else "ies"}" },
+                            preview.repositories.takeIf { it > 0 }?.let { "$it extension repositor${if (it == 1) "y" else "ies"}" },
+                        ).joinToString(", "),
+                    )
+                    if (preview.local > 0) Text("${preview.local} local series stay behind: their files are in the other app.", style = MaterialTheme.typography.bodySmall)
+                    if (preview.anime > 0) Text("${preview.anime} anime wait for anime sources (Sylph 0.7).", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "A Mihon, TachiyomiSY, Aniyomi or Anikku backup: its series, chapters read, history, categories, repositories and extension settings join the Comics library; what is already there stays.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -205,6 +223,7 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
                         flow.busy = null
                         result.onSuccess { r ->
                             flow.tachiResult = r
+                            app.libraryUpdater.rememberSourceNames(r.sourceNames)
                             app.appScope.launch { app.library.fetchMissingCovers(r.needCovers) }
                         }.onFailure { Toast.makeText(context, it.message ?: "Not a backup Sylph can read", Toast.LENGTH_LONG).show() }
                     }
@@ -223,11 +242,8 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
                     Text("${r.added} series added, ${r.merged} merged with the library.")
                     if (r.repositories > 0) Text("${r.repositories} extension repositor${if (r.repositories == 1) "y" else "ies"} added.")
                     if (r.missingSources.isNotEmpty()) {
-                        Text("Install these sources' extensions (Browse › Extensions) to read their series:")
-                        Text(
-                            r.missingSources.take(10).joinToString("\n") { "• $it" } + if (r.missingSources.size > 10) "\n…and ${r.missingSources.size - 10} more" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
+                        val n = r.missingSources.size
+                        Text("$n source${if (n == 1) " isn't" else "s aren't"} installed. More › Library update errors lists their series.")
                     }
                     if (r.skippedLocal > 0) Text("${r.skippedLocal} local series skipped: their files are in the other app.", style = MaterialTheme.typography.bodySmall)
                     if (r.skippedAnime > 0) Text("${r.skippedAnime} anime skipped until anime sources arrive.", style = MaterialTheme.typography.bodySmall)

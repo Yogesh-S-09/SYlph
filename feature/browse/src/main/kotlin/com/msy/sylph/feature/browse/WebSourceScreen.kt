@@ -365,7 +365,7 @@ private fun NovelGrid(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(state.novels, key = { it.path }) { novel ->
+        items(state.novels.distinctBy { it.path }, key = { it.path }) { novel ->
             Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { onOpen(novel) }) {
                 Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
                     SourceCover(novel.cover, novel.name, headers, Modifier.fillMaxSize())

@@ -77,6 +77,8 @@ class HistoryViewModel(private val repo: LibraryRepository) : ViewModel() {
 fun HistoryScreen(
     repo: LibraryRepository,
     onOpen: (bookKey: String, chapterIndex: Int) -> Unit,
+    /** The cover opens the series' page, as in TachiyomiSY. */
+    onOpenBook: (bookKey: String) -> Unit = {},
     /** The library chosen with the Library tab's switcher: only its books' history shows. */
     shelf: Shelf = Shelf.NOVELS,
 ) {
@@ -121,6 +123,7 @@ fun HistoryScreen(
                             item,
                             time = DateFormat.getTimeFormat(context).format(item.visitedAt),
                             onClick = { onOpen(item.bookKey, item.chapterIndex) },
+                            onCover = { onOpenBook(item.bookKey) },
                             onRemove = { confirmRemove = item },
                         )
                     }
@@ -176,13 +179,13 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onRemove: () -> Unit) {
+private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onCover: () -> Unit, onRemove: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BookCover(item.coverPath, item.bookTitle, Modifier.width(44.dp).aspectRatio(2f / 3f), corner = 4.dp)
+        BookCover(item.coverPath, item.bookTitle, Modifier.width(44.dp).aspectRatio(2f / 3f).clickable(onClick = onCover), corner = 4.dp)
         Column(Modifier.weight(1f)) {
             Text(item.bookTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(

@@ -33,6 +33,7 @@ class AppComicBackupHost(
             PageMode.RIGHT_TO_LEFT -> ViewerFlags.RIGHT_TO_LEFT
             PageMode.VERTICAL -> ViewerFlags.VERTICAL
             PageMode.WEBTOON -> ViewerFlags.WEBTOON
+            PageMode.WEBTOON_GAPS -> ViewerFlags.CONTINUOUS_VERTICAL
         }
     }
 
@@ -41,14 +42,18 @@ class AppComicBackupHost(
             ViewerFlags.LEFT_TO_RIGHT -> PageMode.LEFT_TO_RIGHT
             ViewerFlags.RIGHT_TO_LEFT -> PageMode.RIGHT_TO_LEFT
             ViewerFlags.VERTICAL -> PageMode.VERTICAL
-            ViewerFlags.WEBTOON, ViewerFlags.CONTINUOUS_VERTICAL -> PageMode.WEBTOON
+            ViewerFlags.WEBTOON -> PageMode.WEBTOON
+            ViewerFlags.CONTINUOUS_VERTICAL -> PageMode.WEBTOON_GAPS
             else -> return
         }
         pages.setMode(key, page)
     }
 
     // Mihon keeps a repository as its base address (index.min.json is read under it).
-    override fun repositories(): List<BackupExtensionRepos> = extensions.repositories.value.map { r ->
+    // Paperback repositories stay out: Mihon can't read them.
+    override fun repositories(): List<BackupExtensionRepos> = extensions.repositories.value.filterNot { r ->
+        r.extensions.isNotEmpty() && r.extensions.all { it.pkg.startsWith("paperback.") }
+    }.map { r ->
         val base = r.url.trimEnd('/')
         BackupExtensionRepos(
             baseUrl = base,

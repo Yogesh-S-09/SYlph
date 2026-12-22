@@ -87,6 +87,8 @@ data class OnlineChapter(
     val releaseTime: String? = null,
     /** What the source keeps with the chapter (a JSON object), given back when its pages are asked for. */
     val memo: String? = null,
+    /** The group that translated it (comics' scanlators). */
+    val scanlator: String? = null,
 )
 
 /** Library keys of novels from online sources: `web:<source>:<path>`. EPUBs are keyed by their file. */
@@ -130,6 +132,12 @@ class WebLibrary(
 
     /** At most this many books download at once; the others wait their turn. */
     private val downloadSlots = Semaphore(PARALLEL_DOWNLOADS)
+
+    /** One book at a time per source (sites block fast readers); other sources go on meanwhile. */
+    private val sourceSlots = ConcurrentHashMap<String, Semaphore>()
+
+    private fun sourceSlot(key: String): Semaphore =
+        sourceSlots.getOrPut(WebKey.parse(key)?.first ?: key) { Semaphore(1) }
 
     /** [waiting]: queued behind other books' downloads. [chapter]: the one downloading now. */
     data class DownloadProgress(val done: Int, val total: Int, val waiting: Boolean = false, val chapter: String? = null)
@@ -180,12 +188,13 @@ class WebLibrary(
      * many chapters were new. Without [fetchCover] (restoring many at once) the cover is left
      * for [fetchCover] later.
      */
-    suspend fun save(key: String, novel: OnlineNovel, fetchCover: Boolean = true): Pair<Stored, Int> = lockFor(key).withLock {
+    suspend fun save(key: String, novel: OnlineNovel, fetchCover: Boolean = true, replace: Boolean = false): Pair<Stored, Int> = lockFor(key).withLock {
         val (source, path) = WebKey.parse(key) ?: error("Not an online novel: $key")
         withContext(Dispatchers.IO) {
             val dir = folder(key).apply { mkdirs() }
             val old = read(key)
-            val merged = merge(old?.novel?.chapters.orEmpty(), novel.chapters)
+            // A full refresh takes the source's list as it is now (see refreshAll).
+            val merged = if (replace) novel.chapters.distinctBy { it.path } else merge(old?.novel?.chapters.orEmpty(), novel.chapters)
             val added = if (old == null) 0 else merged.size - old.novel.chapters.size
             val coverFile = File(dir, COVER)
             val oldCoverUrl = old?.novel?.coverUrl
@@ -211,6 +220,22 @@ class WebLibrary(
             coverFile.writeBytes(bytes)
             old.copy(cover = coverFile)
         }
+    }
+
+    /**
+     * The source's whole chapter list again, replacing the kept one (pull to refresh on the
+     * series page): removed chapters go, order and names are the source's. Returns the stored
+     * book and where each old chapter went (old index → new index; gone ones are left out).
+     */
+    suspend fun refreshAll(key: String): Pair<Stored, Map<Int, Int>> {
+        val (source, path) = WebKey.parse(key) ?: error("Not an online novel: $key")
+        val old = withContext(Dispatchers.IO) { read(key) }
+        val fresh = sources.novel(source, path, old?.novel?.memo)
+        if (fresh.chapters.isEmpty() && !old?.novel?.chapters.isNullOrEmpty()) error("The source listed no chapters; the ones kept stay")
+        val (stored, _) = save(key, fresh, replace = true)
+        val at = stored.novel.chapters.withIndex().associate { (i, c) -> c.path to i }
+        val moves = old?.novel?.chapters.orEmpty().withIndex().mapNotNull { (i, c) -> at[c.path]?.let { i to it } }.toMap()
+        return stored to moves
     }
 
     /** The novel's details from the source again; returns how many chapters are new. */
@@ -307,7 +332,7 @@ class WebLibrary(
         downloadJobs[key] = scope.launch(Dispatchers.IO) {
             var done = 0
             val result = try {
-                downloadSlots.withPermit {
+                sourceSlot(key).withPermit { downloadSlots.withPermit {
                     val chapters = read(key)?.novel?.chapters ?: error("This book's chapters aren't known yet")
                     val comic = isComic(key)
                     while (true) {
@@ -322,7 +347,7 @@ class WebLibrary(
                         done++
                         _downloads.update { it + (key to DownloadProgress(done, done + queue.size)) }
                     }
-                }
+                } }
                 Result.success(done)
             } catch (e: CancellationException) {
                 null
@@ -393,6 +418,13 @@ class WebLibrary(
         return sources.webUrl(source, path, isNovel = true)
     }
 
+    /** The web page of the chapter at [index] of [key] (to open it in a WebView). */
+    suspend fun chapterWebUrl(key: String, index: Int): String? {
+        val (source, _) = WebKey.parse(key) ?: return null
+        val chapter = withContext(Dispatchers.IO) { read(key) }?.novel?.chapters?.getOrNull(index) ?: return null
+        return runCatching { sources.webUrl(source, chapter.path, isNovel = false) }.getOrNull()
+    }
+
     /** The next chapters are fetched in the background, so listening doesn't wait for them. */
     private fun prefetch(key: String, paths: List<String>) {
         if (paths.isEmpty() || downloadedOnly() || prefetching[key]?.isActive == true) return
@@ -434,6 +466,7 @@ class WebLibrary(
                             number = c.optDouble("number").takeIf { !it.isNaN() }?.toFloat(),
                             releaseTime = c.optString("released").takeIf { it.isNotBlank() },
                             memo = c.optString("memo").takeIf { it.isNotBlank() },
+                            scanlator = c.optString("scanlator").takeIf { it.isNotBlank() },
                         )
                     },
                 ),
@@ -461,6 +494,7 @@ class WebLibrary(
                         c.number?.let { put("number", it.toDouble()) }
                         c.releaseTime?.let { put("released", it) }
                         c.memo?.let { put("memo", it) }
+                        c.scanlator?.let { put("scanlator", it) }
                     }
             }))
         val file = File(dir, NOVEL)
@@ -489,7 +523,10 @@ class WebLibrary(
         )
 
         override val installments: List<Installment> = stored.novel.chapters.mapIndexed { i, c ->
-            Installment(sourceId, key, c.path, c.title.ifBlank { "Chapter ${i + 1}" }, number = c.number, uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse))
+            Installment(
+                sourceId, key, c.path, c.title.ifBlank { "Chapter ${i + 1}" }, number = c.number,
+                uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse), group = c.scanlator,
+            )
         }
 
         override suspend fun pages(installment: Installment): Result<InstallmentContent.Pages> = runCatching {
@@ -530,6 +567,7 @@ class WebLibrary(
                 title = c.title.ifBlank { "Chapter ${i + 1}" },
                 number = c.number,
                 uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse),
+                group = c.scanlator,
             )
         }
 
@@ -554,7 +592,8 @@ class WebLibrary(
     companion object {
         private val TAGS = Regex("<[^>]*>|&nbsp;")
         private const val DOWNLOAD_PAUSE_MS = 700L
-        private const val PARALLEL_DOWNLOADS = 2
+        /** Books downloading at once, each from a different source. */
+        private const val PARALLEL_DOWNLOADS = 5
 
         /** Marks a comic chapter's page folder as complete. */
         private const val DONE = ".done"
@@ -576,7 +615,9 @@ class WebLibrary(
         private const val PREFETCH = 2
 
         /** Known chapters keep their place; new ones follow, in the source's order. */
-        internal fun merge(old: List<OnlineChapter>, fresh: List<OnlineChapter>): List<OnlineChapter> {
+        internal fun merge(old: List<OnlineChapter>, freshList: List<OnlineChapter>): List<OnlineChapter> {
+            // A source may list a chapter twice; progress is kept by place, so keep the first.
+            val fresh = freshList.distinctBy { it.path }
             if (old.isEmpty()) return fresh
             val byPath = fresh.associateBy { it.path }
             val known = old.mapTo(HashSet()) { it.path }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.msy.sylph.core.model.Shelf
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -13,6 +14,12 @@ data class LibraryPrefs(
     val shelf: Shelf = Shelf.NOVELS,
     /** Libraries in use; the others leave the Library switcher (at least one stays). */
     val shelves: Set<Shelf> = Shelf.entries.toSet(),
+    /** What swiping a chapter to the right (start to end) does, as TachiyomiSY's chapter swipe. */
+    val swipeRight: ChapterSwipeAction = ChapterSwipeAction.BOOKMARK,
+    /** What swiping a chapter to the left (end to start) does. */
+    val swipeLeft: ChapterSwipeAction = ChapterSwipeAction.READ,
+    /** The tab Sylph opens on, and Back returns to before leaving (Library, Updates, History, Browse, More). */
+    val startTab: String = "LIBRARY",
     /** When the Updates tab was last opened: newer unread updates make its badge. */
     val updatesSeenAt: Long = 0L,
     /** Unread chapter count on each cover. */
@@ -79,6 +86,21 @@ class LibraryPreferences(context: Context) {
     private val _prefs = MutableStateFlow(read())
     val values: StateFlow<LibraryPrefs> = _prefs.asStateFlow()
 
+    private val _scanlators = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+
+    /** A series' hidden scanlators (TachiyomiSY's scanlator filter), as it changes. */
+    fun excludedScanlators(key: String): kotlinx.coroutines.flow.Flow<Set<String>> {
+        if (key !in _scanlators.value) {
+            _scanlators.value += key to prefs.getStringSet("scanlators:$key", null).orEmpty()
+        }
+        return _scanlators.map { it[key].orEmpty() }
+    }
+
+    fun setExcludedScanlators(key: String, excluded: Set<String>) {
+        _scanlators.value += key to excluded
+        prefs.edit().apply { if (excluded.isEmpty()) remove("scanlators:$key") else putStringSet("scanlators:$key", excluded) }.apply()
+    }
+
     fun update(transform: (LibraryPrefs) -> LibraryPrefs) {
         val next = transform(_prefs.value)
         _prefs.value = next
@@ -86,6 +108,9 @@ class LibraryPreferences(context: Context) {
             .putString("shelf", next.shelf.name)
             .putStringSet("shelves", next.shelves.map { it.name }.toSet())
             .putLong("updatesSeenAt", next.updatesSeenAt)
+            .putString("startTab", next.startTab)
+            .putString("swipeRight", next.swipeRight.name)
+            .putString("swipeLeft", next.swipeLeft.name)
             .putBoolean("showUnreadBadge", next.showUnreadBadge)
             .putBoolean("showDownloadBadge", next.showDownloadBadge)
             .putBoolean("showLocalBadge", next.showLocalBadge)
@@ -122,6 +147,9 @@ class LibraryPreferences(context: Context) {
             shelves = prefs.getStringSet("shelves", null)?.mapNotNull { n -> Shelf.entries.firstOrNull { it.name == n } }?.toSet()
                 ?.ifEmpty { null } ?: d.shelves,
             updatesSeenAt = prefs.getLong("updatesSeenAt", d.updatesSeenAt),
+            startTab = prefs.getString("startTab", null) ?: d.startTab,
+            swipeRight = prefs.enum("swipeRight", d.swipeRight),
+            swipeLeft = prefs.enum("swipeLeft", d.swipeLeft),
             showUnreadBadge = prefs.getBoolean("showUnreadBadge", d.showUnreadBadge),
             showDownloadBadge = prefs.getBoolean("showDownloadBadge", d.showDownloadBadge),
             showLocalBadge = prefs.getBoolean("showLocalBadge", d.showLocalBadge),
@@ -153,4 +181,12 @@ class LibraryPreferences(context: Context) {
 
     private inline fun <reified E : Enum<E>> SharedPreferences.enum(key: String, default: E): E =
         getString(key, null)?.let { name -> enumValues<E>().firstOrNull { it.name == name } } ?: default
+}
+
+/** What a chapter swipe does (chapter lists and Updates), as in TachiyomiSY. */
+enum class ChapterSwipeAction(val label: String) {
+    DISABLED("Nothing"),
+    READ("Mark read / unread"),
+    BOOKMARK("Bookmark / remove bookmark"),
+    DOWNLOAD("Download"),
 }

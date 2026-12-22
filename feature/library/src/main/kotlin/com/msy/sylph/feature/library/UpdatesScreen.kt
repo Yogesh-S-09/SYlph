@@ -4,6 +4,7 @@ package com.msy.sylph.feature.library
 
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,8 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,8 +42,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.data.LibraryRepository
+import com.msy.sylph.core.data.LibraryUpdater
 import com.msy.sylph.core.data.UpdateItem
 import com.msy.sylph.core.designsystem.component.BookCover
 import com.msy.sylph.core.designsystem.icon.SylphIcons
@@ -63,7 +67,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-class UpdatesViewModel(private val repo: LibraryRepository) : ViewModel() {
+class UpdatesViewModel(private val repo: LibraryRepository, private val updater: LibraryUpdater) : ViewModel() {
     val updates: StateFlow<List<UpdateItem>?> = repo.updates.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
     val lastChecked: StateFlow<Long?> = repo.lastChecked.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -74,11 +78,15 @@ class UpdatesViewModel(private val repo: LibraryRepository) : ViewModel() {
     /** Books downloading now (their next chapters). */
     val downloading = repo.downloads
 
-    private val _checking = MutableStateFlow<Pair<Int, Int>?>(null)
-    val checking: StateFlow<Pair<Int, Int>?> = _checking.asStateFlow()
+    val checking: StateFlow<Pair<Int, Int>?> = updater.progress.map { p -> p?.let { it.done to it.total } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+
+    /** Chapters with a bookmark ("key#index"), for the swipe's label. */
+    private val _bookmarked = MutableStateFlow<Set<String>>(emptySet())
+    val bookmarked: StateFlow<Set<String>> = _bookmarked.asStateFlow()
 
     init {
         // What is downloaded follows the list, and each finished download.
@@ -87,13 +95,26 @@ class UpdatesViewModel(private val repo: LibraryRepository) : ViewModel() {
                 list.orEmpty().map { it.bookKey }.toSet()
             }.collect { keys -> _downloaded.value = keys.associateWith { repo.downloadedChapters(it) } }
         }
+        viewModelScope.launch {
+            updates.collect { list ->
+                _bookmarked.value = list.orEmpty().filter { repo.isChapterBookmarked(it.bookKey, it.chapterIndex) }
+                    .mapTo(HashSet()) { "${it.bookKey}#${it.chapterIndex}" }
+            }
+        }
     }
 
-    fun refresh() {
-        if (_checking.value != null) return
-        _checking.value = 0 to 0
+    /** A swipe's bookmark: one at the chapter's start, or its bookmarks removed. */
+    fun toggleBookmark(item: UpdateItem) {
         viewModelScope.launch {
-            val result = repo.refreshAllOnline { done, total -> _checking.value = done to total }
+            val on = repo.toggleChapterBookmark(item.bookKey, item.chapterIndex, item.chapterTitle)
+            val id = "${item.bookKey}#${item.chapterIndex}"
+            _bookmarked.value = if (on) _bookmarked.value + id else _bookmarked.value - id
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            updater.results.collect { result ->
             val found = result.updated.sumOf { it.second }
             _message.value = when {
                 result.checked == 0 -> "Nothing in the library to check: add series from Browse"
@@ -101,9 +122,12 @@ class UpdatesViewModel(private val repo: LibraryRepository) : ViewModel() {
                 found == 0 -> "No new chapters. Couldn't check ${result.failed.size}: ${result.failed.first().second}"
                 else -> "$found new chapter${if (found == 1) "" else "s"} in ${result.updated.size} series"
             }
-            _checking.value = null
+            }
         }
     }
+
+    /** Checks this library's online books for new chapters. */
+    fun refresh(shelf: Shelf) = updater.start(shelf)
 
     fun download(items: Collection<UpdateItem>) {
         items.groupBy { it.bookKey }.forEach { (key, list) -> repo.downloadChapters(key, list.map { it.chapterIndex }) }
@@ -131,11 +155,18 @@ class UpdatesViewModel(private val repo: LibraryRepository) : ViewModel() {
 @Composable
 fun UpdatesScreen(
     repo: LibraryRepository,
+    updater: LibraryUpdater,
     shelf: Shelf,
     onOpen: (bookKey: String, chapterIndex: Int) -> Unit,
     onOpenBook: (bookKey: String) -> Unit,
+    /** What swiping a chapter right and left does (More › Settings › Chapter swipe). */
+    swipeRight: ChapterSwipeAction = ChapterSwipeAction.BOOKMARK,
+    swipeLeft: ChapterSwipeAction = ChapterSwipeAction.READ,
 ) {
-    val vm: UpdatesViewModel = viewModel { UpdatesViewModel(repo) }
+    val vm: UpdatesViewModel = viewModel { UpdatesViewModel(repo, updater) }
+    val bookmarked by vm.bookmarked.collectAsStateWithLifecycle()
+    // Series with several new chapters the same day show the newest; the others fold under it.
+    var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     val all by vm.updates.collectAsStateWithLifecycle()
     val lastChecked by vm.lastChecked.collectAsStateWithLifecycle()
     val downloaded by vm.downloaded.collectAsStateWithLifecycle()
@@ -167,8 +198,6 @@ fun UpdatesScreen(
                                 if (progress.second > 0) Text("${progress.first}/${progress.second}", style = MaterialTheme.typography.labelMedium)
                                 CircularProgressIndicator(Modifier.padding(start = 8.dp).size(22.dp), strokeWidth = 2.dp)
                             }
-                        } else {
-                            IconButton(onClick = vm::refresh) { Icon(SylphIcons.Refresh, contentDescription = "Check the library for new chapters") }
                         }
                     },
                 )
@@ -198,6 +227,8 @@ fun UpdatesScreen(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 )
             }
+            // Pull down to check the library for new chapters, as in TachiyomiSY.
+            PullToRefreshBox(isRefreshing = checking != null, onRefresh = { vm.refresh(shelf) }, modifier = Modifier.fillMaxSize()) {
             when {
                 items == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -214,7 +245,7 @@ fun UpdatesScreen(
                     if (items.isEmpty()) {
                         item {
                             Text(
-                                "No new chapters yet. Tap ↻ to check the series in your library.",
+                                "No new chapters yet. Pull down to check the series in your library.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -222,19 +253,21 @@ fun UpdatesScreen(
                             )
                         }
                     }
-                    var lastDay: String? = null
-                    for (item in items) {
-                        val day = dayLabel(item.foundAt)
-                        if (day != lastDay) {
-                            lastDay = day
-                            item(key = "day:$day") {
-                                Text(
-                                    day,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
-                                )
-                            }
+                    // By day, then by series: TachiyomiSY folds a series' other chapters of the day.
+                    val days = items.groupBy { dayLabel(it.foundAt) }
+                    for ((day, ofDay) in days) {
+                        item(key = "day:$day") {
+                            Text(
+                                day,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                            )
                         }
+                        for ((bookKey, chapters) in ofDay.groupBy { it.bookKey }) {
+                        val group = "$day|$bookKey"
+                        val open = group in expanded || chapters.size == 1 || chapters.any { id(it) in selection }
+                        val shown = if (open) chapters else chapters.take(1)
+                        for (item in shown) {
                         item(key = id(item)) {
                             val isSelected = id(item) in selection
                             val progress = downloading[item.bookKey]
@@ -250,10 +283,39 @@ fun UpdatesScreen(
                                 onLongClick = { selection = if (isSelected) selection - id(item) else selection + id(item) },
                                 onCover = { onOpenBook(item.bookKey) },
                                 onDownload = { vm.download(listOf(item)) },
+                                swipeRight = swipeRight,
+                                swipeLeft = swipeLeft,
+                                bookmarked = id(item) in bookmarked,
+                                onSwipe = { action ->
+                                    when (action) {
+                                        ChapterSwipeAction.READ -> vm.setRead(listOf(item), !item.read)
+                                        ChapterSwipeAction.BOOKMARK -> vm.toggleBookmark(item)
+                                        ChapterSwipeAction.DOWNLOAD -> vm.download(listOf(item))
+                                        ChapterSwipeAction.DISABLED -> Unit
+                                    }
+                                },
+                                selecting = selection.isNotEmpty(),
                             )
+                        }
+                        }
+                        if (chapters.size > 1) {
+                            item(key = "more:$group") {
+                                TextButton(
+                                    onClick = { expanded = if (group in expanded) expanded - group else expanded + group },
+                                    modifier = Modifier.padding(start = 72.dp),
+                                ) {
+                                    Icon(if (open) SylphIcons.ArrowUp else SylphIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        if (open) "Show less" else "${chapters.size - 1} more chapter${if (chapters.size == 2) "" else "s"}",
+                                        modifier = Modifier.padding(start = 6.dp),
+                                    )
+                                }
+                            }
+                        }
                         }
                     }
                 }
+            }
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
@@ -276,11 +338,35 @@ private fun UpdateRow(
     onLongClick: () -> Unit,
     onCover: () -> Unit,
     onDownload: () -> Unit,
+    swipeRight: ChapterSwipeAction = ChapterSwipeAction.DISABLED,
+    swipeLeft: ChapterSwipeAction = ChapterSwipeAction.DISABLED,
+    bookmarked: Boolean = false,
+    onSwipe: (ChapterSwipeAction) -> Unit = {},
+    selecting: Boolean = false,
+) {
+    ChapterSwipe(swipeRight, swipeLeft, read = item.read, bookmarked = bookmarked, enabled = !selecting, onAction = onSwipe) {
+        UpdateRowContent(item, selected, downloaded, downloading, onClick, onLongClick, onCover, onDownload)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UpdateRowContent(
+    item: UpdateItem,
+    selected: Boolean,
+    downloaded: Boolean,
+    downloading: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    onCover: () -> Unit,
+    onDownload: () -> Unit,
 ) {
     val faded = item.read && !selected
     Row(
         Modifier
             .fillMaxWidth()
+            // Opaque: a swipe's action shows behind the row.
+            .background(MaterialTheme.colorScheme.background)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
             .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),

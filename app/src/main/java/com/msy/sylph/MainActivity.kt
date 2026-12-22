@@ -71,6 +71,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // Cookies (Cloudflare checks passed, sign-ins) reach the disk before the system may end Sylph.
+        runCatching { android.webkit.CookieManager.getInstance().flush() }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

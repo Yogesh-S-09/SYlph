@@ -45,6 +45,15 @@ interface ComicBackupHost {
 
 data class TachiExportResult(val series: Int, val skippedLocal: Int)
 
+/** A `.tachibk` before it is restored. */
+data class TachiPreview(
+    val series: Int,
+    val local: Int,
+    val anime: Int,
+    val categories: Int,
+    val repositories: Int,
+)
+
 data class TachiRestoreResult(
     val added: Int,
     val merged: Int,
@@ -55,6 +64,8 @@ data class TachiRestoreResult(
     val missingSources: List<String>,
     /** Restored series without a cover yet (fetched afterwards). */
     val needCovers: List<String>,
+    /** The backup's sources by library source key, so missing ones can be named later. */
+    val sourceNames: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -106,6 +117,7 @@ class ComicBackups(private val repo: LibraryRepository, private val host: ComicB
                     BackupChapter(
                         url = c.path,
                         name = c.title,
+                        scanlator = c.scanlator,
                         read = p?.read == true,
                         lastPageRead = (p?.blockIndex ?: 0).toLong(),
                         dateFetch = row.addedAt,
@@ -134,6 +146,19 @@ class ComicBackups(private val repo: LibraryRepository, private val host: ComicB
             isLegacy = false,
         )
         return backup to TachiExportResult(manga.size, skippedLocal)
+    }
+
+    /** What a `.tachibk` holds, read before restoring it: its series, and the sources not installed. */
+    suspend fun inspect(input: InputStream): TachiPreview = withContext(Dispatchers.IO) {
+        val b = TachiBackupCodec.read(input)
+        val online = b.manga.filter { it.source != LOCAL_SOURCE }
+        TachiPreview(
+            series = online.size,
+            local = b.manga.size - online.size,
+            anime = b.anime.size,
+            categories = b.categories.size,
+            repositories = b.extensionRepos.size,
+        )
     }
 
     suspend fun restore(input: InputStream): TachiRestoreResult = withContext(Dispatchers.IO) {
@@ -172,8 +197,8 @@ class ComicBackups(private val repo: LibraryRepository, private val host: ComicB
             val chapters = m.chapters.sortedByDescending { it.sourceOrder }.map { c ->
                 OnlineChapter(
                     path = c.url,
-                    title = listOfNotNull(c.name.takeIf { it.isNotBlank() }, c.scanlator?.takeIf { it.isNotBlank() }?.let { "($it)" })
-                        .joinToString(" ").ifBlank { "Chapter" },
+                    title = c.name.trim().ifBlank { "Chapter" },
+                    scanlator = c.scanlator?.trim()?.takeIf { it.isNotBlank() },
                     number = c.chapterNumber.takeIf { it >= 0 },
                     releaseTime = c.dateUpload.takeIf { it > 0 }?.toString(),
                     memo = c.memo?.decodeToString()?.takeIf { it.isNotBlank() },
@@ -253,6 +278,7 @@ class ComicBackups(private val repo: LibraryRepository, private val host: ComicB
             repositories = repositories,
             missingSources = missing.map { names[it]?.takeIf(String::isNotBlank) ?: it.toString() },
             needCovers = needCovers,
+            sourceNames = backup.sources.filter { it.name.isNotBlank() }.associate { PREFIX + it.sourceId to it.name },
         )
     }
 

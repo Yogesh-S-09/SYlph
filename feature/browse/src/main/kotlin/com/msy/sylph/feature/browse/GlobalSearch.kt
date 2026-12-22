@@ -332,7 +332,7 @@ private fun SourceResults(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             else -> LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(r.items, key = { it.path }) { item ->
+                items(r.items.distinctBy { it.path }, key = { it.path }) { item ->
                     val here = isFrom(item)
                     val owned = inLibrary(item)
                     Column(Modifier.width(100.dp).clickable(enabled = !here) { onOpen(item) }) {
