@@ -14,6 +14,8 @@ dependencies {
     api(libs.jsoup)
     api(libs.rxjava)
     api(libs.injekt)
+    // Aniyomi extensions may serve videos from a local server (HttpServer).
+    api(libs.nanohttpd)
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.serialization.protobuf)
     api(libs.kotlinx.serialization.json.okio)

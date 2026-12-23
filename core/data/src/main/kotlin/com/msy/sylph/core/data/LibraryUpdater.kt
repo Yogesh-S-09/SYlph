@@ -73,19 +73,24 @@ class LibraryUpdater(
 
     private var job: Job? = null
 
+    init {
+        // A series fixed by hand (opened and refreshed, or retried) leaves the errors list at once.
+        scope.launch { repo.refreshed.collect { key -> if (_errors.value.any { it.key == key }) clearErrors(listOf(key)) } }
+    }
+
     private val namesFile = File(errorsFile.parentFile, "source-names.json")
     private val sourceNames = MutableStateFlow(readNames())
 
     /**
      * Library series whose source's extension isn't installed (after a restore, say), as
-     * errors of their own: "Extension not installed: <source>". They leave once it is.
+     * errors of their own: "Source not found: <source> (extension not installed)". They leave once it is.
      */
     val missingExtensions: Flow<List<UpdateError>> = combine(repo.library, extensionsReady, sourceNames, repositoriesChanged) { books, ready, names, _ ->
         if (!ready) return@combine emptyList()
         books.filter { repo.isOnline(it.key) && repo.onlineSourceName(it.key) == null }.map { b ->
             val source = WebKey.parse(b.key)?.first.orEmpty()
             val name = names[source] ?: repositoryName(source) ?: sourceLabel(source)
-            UpdateError(b.key, b.title, name, "Extension not installed: $name", 0)
+            UpdateError(b.key, b.title, name, "Source not found: $name (extension not installed)", 0)
         }
     }
 
@@ -108,8 +113,11 @@ class LibraryUpdater(
         o.keys().asSequence().associateWith { o.getString(it) }
     }.getOrDefault(emptyMap())
 
-    private fun sourceLabel(source: String) =
-        if (source.startsWith(ComicBackups.PREFIX)) "Mihon source ${source.removePrefix(ComicBackups.PREFIX)}" else source
+    private fun sourceLabel(source: String) = when {
+        source.startsWith(ComicBackups.PREFIX) -> "Mihon source ${source.removePrefix(ComicBackups.PREFIX)}"
+        source.startsWith("aniyomi.") -> "Aniyomi source ${source.removePrefix("aniyomi.")}"
+        else -> source
+    }
 
     /**
      * Starts an update of [shelf]'s online books (every library's with null), or only of [keys]

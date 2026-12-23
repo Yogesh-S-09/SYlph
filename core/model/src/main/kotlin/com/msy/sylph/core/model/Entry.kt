@@ -46,4 +46,9 @@ data class Installment(
     val uploadedAtEpochMs: Long? = null,
     /** Translator, scanlator, fansub group … */
     val group: String? = null,
+    /** The headings it sits under, outermost first (a season; a book's part and volume), for a grouped list. */
+    val sections: List<String> = emptyList(),
+    /** A picture of it (an episode's still) and what it is about, when the source gives them. */
+    val thumbnailUrl: String? = null,
+    val summary: String? = null,
 )

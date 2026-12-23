@@ -22,8 +22,8 @@ android {
         applicationId = "com.msy.sylph"
         minSdk = 26
         targetSdk = 37
-        versionCode = 14
-        versionName = "0.6.7"
+        versionCode = 15
+        versionName = "0.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -58,6 +58,19 @@ android {
     buildFeatures {
         compose = true
     }
+    // One APK per phone type: the player's FFmpeg libraries are large, and each phone needs only its own.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            isUniversalApk = false
+        }
+    }
+    packaging {
+        // Native libraries compressed in the APK (unpacked on install): a smaller download.
+        jniLibs.useLegacyPackaging = true
+    }
 }
 
 dependencies {
@@ -73,6 +86,7 @@ dependencies {
     implementation(project(":feature:browse"))
     implementation(project(":feature:manga"))
     implementation(project(":feature:player"))
+    implementation(libs.media3.exoplayer)
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

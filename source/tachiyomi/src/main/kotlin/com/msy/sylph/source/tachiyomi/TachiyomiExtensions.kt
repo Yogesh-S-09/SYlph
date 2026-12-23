@@ -7,6 +7,9 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import dalvik.system.PathClassLoader
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
@@ -25,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -95,9 +99,11 @@ class TachiyomiExtensions(
     context: Context,
     http: OkHttpClient,
     userAgent: () -> String,
+    /** Mihon's comics extensions, or Aniyomi's anime ones (kept apart, with their own repositories). */
+    val flavor: ExtensionFlavor = ExtensionFlavor.MIHON,
 ) {
     private val app = context.applicationContext as Application
-    private val dir = File(app.filesDir, "tachiyomi").apply { mkdirs() }
+    private val dir = File(app.filesDir, flavor.folder).apply { mkdirs() }
     private val apkDir = File(dir, "extensions").apply { mkdirs() }
     private val iconDir = File(dir, "icons").apply { mkdirs() }
     private val reposFile = File(dir, "repositories.json")
@@ -132,7 +138,7 @@ class TachiyomiExtensions(
             dir.listFiles { f -> f.name.endsWith(".apk.tmp") }?.forEach { it.delete() }
             apkDir.listFiles { f -> f.extension == "apk" }.orEmpty().sortedBy { it.name }.map { load(it) }
         }
-        val scripts = runCatching { paperback.loadAll() }.getOrDefault(emptyList())
+        val scripts = if (flavor == ExtensionFlavor.MIHON) runCatching { paperback.loadAll() }.getOrDefault(emptyList()) else emptyList()
         _installed.value = (list + scripts).sortedBy { it.name.lowercase() }
         _loaded.value = true
     }
@@ -141,6 +147,25 @@ class TachiyomiExtensions(
     fun sources(): List<CatalogueSource> = _installed.value.flatMap { it.sources }
 
     fun source(id: Long): CatalogueSource? = _installed.value.firstNotNullOfOrNull { e -> e.sources.firstOrNull { it.id == id } }
+
+    /**
+     * The headers of the installed source whose site [url] is on (its User-Agent above all),
+     * for a WebView opened there: a check passed in WebView sets cookies the source's own
+     * requests only keep when they come from the same browser, as in Mihon's WebView.
+     */
+    fun webHeaders(url: String): Map<String, String>? {
+        val host = url.toHttpUrlOrNull()?.host ?: return null
+        fun matches(base: String?) = base?.toHttpUrlOrNull()?.host?.let { b -> b == host || host.endsWith(".$b") || b.endsWith(".$host") } == true
+        for (s in sources()) {
+            val headers = when {
+                s is eu.kanade.tachiyomi.source.online.HttpSource && matches(runCatching { s.baseUrl }.getOrNull()) -> runCatching { s.headers }.getOrNull()
+                s is AnimeCatalogueAdapter && matches(s.baseUrl) -> s.headers
+                else -> null
+            } ?: continue
+            return headers.names().associateWith { headers[it].orEmpty() }
+        }
+        return null
+    }
 
     fun extensionOf(sourceId: Long): InstalledExtension? = _installed.value.firstOrNull { e -> e.sources.any { it.id == sourceId } }
 
@@ -189,12 +214,17 @@ class TachiyomiExtensions(
      * a Paperback repository's `versioning.json`.
      */
     private suspend fun fetchIndex(base: String): ExtensionRepository = withContext(Dispatchers.IO) {
+        val supported = flavor::supports
         runCatching { JSONObject(get(base + "index.json").toString(Charsets.UTF_8)) }.getOrNull()
             ?.takeIf { it.has("extensionList") }
-            ?.let { return@withContext RepositoryIndex.parseV2(it, base) }
+            ?.let { return@withContext RepositoryIndex.parseV2(it, base, supported) }
         val mihon = runCatching { get(base + "index.min.json").toString(Charsets.UTF_8) }
         mihon.getOrNull()?.let { body -> runCatching { JSONArray(body) }.getOrNull() }
-            ?.let { return@withContext ExtensionRepository(base, RepositoryIndex.parse(it, base)) }
+            ?.let { return@withContext ExtensionRepository(base, RepositoryIndex.parse(it, base, supported)) }
+        if (flavor != ExtensionFlavor.MIHON) {
+            throw mihon.exceptionOrNull()?.takeIf { it is IOException && "answered" !in it.message.orEmpty() }
+                ?: IOException("That address isn't an Aniyomi extension repository")
+        }
         val versioning = runCatching { get(base + "versioning.json").toString(Charsets.UTF_8) }.getOrNull()
             ?: throw mihon.exceptionOrNull()?.takeIf { it is IOException && "answered" !in it.message.orEmpty() }
                 ?: IOException("That address isn't a Mihon or Paperback extension repository")
@@ -205,7 +235,7 @@ class TachiyomiExtensions(
 
     /** Downloads, checks and loads [extension]; an update must be signed like the installed one. */
     suspend fun install(extension: AvailableExtension): Result<InstalledExtension> = runCatching {
-        if (paperback.owns(extension.pkg)) {
+        if (flavor == ExtensionFlavor.MIHON && paperback.owns(extension.pkg)) {
             return@runCatching lock.withLock {
                 val final = paperback.install(extension, ::get)
                 _installed.value.firstOrNull { it.pkg == extension.pkg }?.sources?.forEach { (it as? PaperbackCatalogueSource)?.close() }
@@ -253,7 +283,7 @@ class TachiyomiExtensions(
 
     suspend fun uninstall(pkg: String) = lock.withLock {
         withContext(Dispatchers.IO) {
-            if (paperback.owns(pkg)) {
+            if (flavor == ExtensionFlavor.MIHON && paperback.owns(pkg)) {
                 _installed.value.firstOrNull { it.pkg == pkg }?.sources?.forEach { (it as? PaperbackCatalogueSource)?.close() }
                 paperback.uninstall(pkg)
             } else {
@@ -276,23 +306,25 @@ class TachiyomiExtensions(
         val appInfo = info.applicationInfo ?: return broken(apk, "Not an extension")
         appInfo.sourceDir = apk.absolutePath
         appInfo.publicSourceDir = apk.absolutePath
-        val name = pm.getApplicationLabel(appInfo).toString().removePrefix("Tachiyomi: ").removePrefix("Mihon: ")
+        val meta = appInfo.metaData
+        val name = meta?.getString(META_ANIYOMI_NAME)?.takeIf { flavor == ExtensionFlavor.ANIYOMI }
+            ?: pm.getApplicationLabel(appInfo).toString().removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ")
         val version = info.versionName.orEmpty()
         val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
-        val meta = appInfo.metaData
-        val nsfw = meta?.getInt(META_NSFW, 0) == 1
+        val nsfw = meta?.getInt(flavor.metaNsfw, 0) == 1 || (flavor == ExtensionFlavor.ANIYOMI && (meta?.getInt(META_ANIYOMI_WARNING, 0) ?: 0) > 0)
         val signature = signatureOf(info)
         val lang = info.packageName.split(".").getOrNull(4) ?: ""
         val icon = iconOf(info.packageName, appInfo, code)
         fun result(sources: List<CatalogueSource>, error: String?) =
             InstalledExtension(info.packageName, name, version, code, lang, nsfw, signature, sources, error, icon)
 
-        if (info.reqFeatures.orEmpty().none { it.name == FEATURE }) return result(emptyList(), "$name isn't a Mihon extension")
-        val lib = LibraryVersion.of(version) ?: return result(emptyList(), "$name has no extension library version ($version)")
-        if (lib !in LibraryVersion.SUPPORTED) {
-            return result(emptyList(), "$name needs extension library $lib; Sylph supports ${LibraryVersion.SUPPORTED.start}–${LibraryVersion.SUPPORTED.endInclusive}")
+        if (info.reqFeatures.orEmpty().none { it.name == flavor.feature }) return result(emptyList(), "$name isn't ${flavor.article} extension")
+        val lib = (meta?.getInt(META_ANIYOMI_LIB, 0)?.takeIf { it > 0 && flavor == ExtensionFlavor.ANIYOMI }?.toDouble())
+            ?: flavor.libraryOf(version) ?: return result(emptyList(), "$name has no extension library version ($version)")
+        if (lib !in flavor.libraries) {
+            return result(emptyList(), "$name needs extension library $lib; Sylph supports ${flavor.libraries.start}–${flavor.libraries.endInclusive}")
         }
-        val classes = meta?.getString(META_CLASS)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() }
+        val classes = meta?.getString(flavor.metaClass)?.split(';')?.map { it.trim() }?.filter { it.isNotEmpty() }
             ?.map { if (it.startsWith('.')) info.packageName + it else it }
             ?: return result(emptyList(), "$name names no source")
         return try {
@@ -301,12 +333,15 @@ class TachiyomiExtensions(
                 when (val instance = Class.forName(className, false, loader).getDeclaredConstructor().newInstance()) {
                     is Source -> listOf(instance)
                     is SourceFactory -> instance.createSources()
+                    // Aniyomi's anime sources, seen through Mihon's API.
+                    is AnimeSource -> listOf(instance).filterIsInstance<AnimeCatalogueSource>().map(AnimeCatalogueAdapter::of)
+                    is AnimeSourceFactory -> instance.createSources().filterIsInstance<AnimeCatalogueSource>().map(AnimeCatalogueAdapter::of)
                     else -> throw IOException("$className isn't a source")
                 }
             }.filterIsInstance<CatalogueSource>()
             result(sources, if (sources.isEmpty()) "$name has no sources Sylph can browse" else null)
         } catch (e: LinkageError) {
-            result(emptyList(), "$name needs parts of Mihon that Sylph doesn't have: ${e.message}")
+            result(emptyList(), "$name needs parts of ${flavor.app} that Sylph doesn't have: ${e.message}")
         } catch (e: Exception) {
             result(emptyList(), "$name couldn't be loaded: ${e.message ?: e.javaClass.simpleName}")
         }
@@ -395,8 +430,9 @@ class TachiyomiExtensions(
 
     companion object {
         const val FEATURE = "tachiyomi.extension"
-        private const val META_CLASS = "tachiyomi.extension.class"
-        private const val META_NSFW = "tachiyomi.extension.nsfw"
+        private const val META_ANIYOMI_NAME = "aniyomix.name"
+        private const val META_ANIYOMI_LIB = "aniyomix.extensionLib"
+        private const val META_ANIYOMI_WARNING = "aniyomix.contentWarning"
 
         /** The repository's base address, from the `index.min.json` address or the folder's. */
         fun normalize(address: String): String {
@@ -431,6 +467,27 @@ class TachiyomiExtensions(
     }
 }
 
+/** Mihon's comics extensions or Aniyomi's anime ones: where they're kept and how they're told apart. */
+enum class ExtensionFlavor(
+    val folder: String,
+    val feature: String,
+    val metaClass: String,
+    val metaNsfw: String,
+    val libraries: ClosedFloatingPointRange<Double>,
+    val app: String,
+    val article: String,
+) {
+    MIHON("tachiyomi", "tachiyomi.extension", "tachiyomi.extension.class", "tachiyomi.extension.nsfw", LibraryVersion.SUPPORTED, "Mihon", "a Mihon"),
+
+    /** extensions-lib 14 to 17 (`16.12` is library 16, extension version 12), as Aniyomi runs. */
+    ANIYOMI("aniyomi", "tachiyomi.animeextension", "tachiyomi.animeextension.class", "tachiyomi.animeextension.nsfw", 14.0..17.0, "Aniyomi", "an Aniyomi"),
+    ;
+
+    fun libraryOf(versionName: String): Double? = LibraryVersion.of(versionName)
+
+    fun supports(versionName: String): Boolean = libraryOf(versionName)?.let { it in libraries } ?: false
+}
+
 /** Extension library versions: `1.4.2` is library 1.4, extension version 2. */
 object LibraryVersion {
     val SUPPORTED = 1.4..1.7
@@ -442,12 +499,12 @@ object LibraryVersion {
 object RepositoryIndex {
     private fun validPackage(pkg: String) = pkg.isNotBlank() && '/' !in pkg && ".." !in pkg
 
-    private fun cleanName(name: String, pkg: String) = name.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").ifBlank { pkg }
+    private fun cleanName(name: String, pkg: String) = name.removePrefix("Tachiyomi: ").removePrefix("Mihon: ").removePrefix("Aniyomi: ").ifBlank { pkg }
 
-    private fun supported(version: String) = LibraryVersion.of(version)?.let { it in LibraryVersion.SUPPORTED } ?: false
+    private fun mihon(version: String) = ExtensionFlavor.MIHON.supports(version)
 
     /** The older `index.min.json`: an array, APKs and icons in the repository's own folders. */
-    fun parse(array: JSONArray, base: String): List<AvailableExtension> = (0 until array.length()).mapNotNull { i ->
+    fun parse(array: JSONArray, base: String, supported: (String) -> Boolean = ::mihon): List<AvailableExtension> = (0 until array.length()).mapNotNull { i ->
         val o = array.optJSONObject(i) ?: return@mapNotNull null
         val pkg = o.optString("pkg").takeIf(::validPackage) ?: return@mapNotNull null
         val apk = o.optString("apk").takeIf { it.endsWith(".apk") && '/' !in it } ?: return@mapNotNull null
@@ -474,7 +531,7 @@ object RepositoryIndex {
     }.toMap()
 
     /** Mihon 0.20's `index.json`: the repository's name and signing key, and full addresses. */
-    fun parseV2(o: JSONObject, base: String): ExtensionRepository {
+    fun parseV2(o: JSONObject, base: String, supported: (String) -> Boolean = ::mihon): ExtensionRepository {
         val list = o.optJSONObject("extensionList")?.optJSONArray("extensions") ?: JSONArray()
         val extensions = (0 until list.length()).mapNotNull { i ->
             val e = list.optJSONObject(i) ?: return@mapNotNull null

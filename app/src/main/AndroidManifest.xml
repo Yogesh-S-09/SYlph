@@ -151,6 +151,17 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Anime episode downloads (Media3), paused and resumed from the series page. -->
+        <service
+            android:name=".data.VideoDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync">
+            <intent-filter>
+                <action android:name="androidx.media3.exoplayer.downloadService.action.RESTART" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </service>
+
         <!-- Library updates: progress while checking for new chapters, in the background too. -->
         <service
             android:name=".data.LibraryUpdateService"

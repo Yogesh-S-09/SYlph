@@ -25,6 +25,8 @@ object ListenShortcuts {
         val intent = Intent(context, ListenShortcutActivity::class.java)
             .setAction(Intent.ACTION_VIEW)
             .putExtra(ListenShortcutActivity.EXTRA_BOOK_KEY, book.key)
+            // An audiobook plays its recording; a book is read aloud.
+            .putExtra(ListenShortcutActivity.EXTRA_AUDIOBOOK, book.kind == com.msy.sylph.core.model.MediaKind.AUDIOBOOK)
         val icon = book.coverPath?.let { coverIcon(it) } ?: IconCompat.createWithResource(context, R.drawable.ic_shortcut_listen)
         val info = ShortcutInfoCompat.Builder(context, "listen:" + book.key.hashCode())
             .setShortLabel(book.title.take(24))

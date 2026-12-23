@@ -161,21 +161,21 @@ private data class GlobalSearch(val query: String, val migrateFrom: String? = nu
 }
 
 /** Search every comic source; with [migrateFrom], to pick where that library book continues. */
-private data class ComicSearch(val query: String, val migrateFrom: String? = null, val nonce: Long = System.nanoTime()) {
+private data class ComicSearch(val query: String, val migrateFrom: String? = null, val nonce: Long = System.nanoTime(), val anime: Boolean = false) {
     override fun toString() = "ComicSearch($nonce)"
 }
 
 /** A Mihon source's settings. */
-private data class ExtensionSettings(val sourceId: Long)
+private data class ExtensionSettings(val sourceId: Long, val anime: Boolean = false)
 
-/** Comic extension repositories (Browse › Extensions › ⋮). */
-private data object ComicRepositories
+/** Comic (or anime) extension repositories (Browse › Extensions › ⋮). */
+private data class ComicRepositories(val anime: Boolean = false)
 
 /** A Mihon source's series. */
-private data class ComicSource(val sourceId: Long, val latest: Boolean = false)
+private data class ComicSource(val sourceId: Long, val latest: Boolean = false, val anime: Boolean = false)
 
 /** A series at a Mihon source, before it is in the library. */
-private data class ComicEntry(val sourceId: Long, val url: String, val title: String, val cover: String?, val nonce: Long = System.nanoTime()) {
+private data class ComicEntry(val sourceId: Long, val url: String, val title: String, val cover: String?, val nonce: Long = System.nanoTime(), val anime: Boolean = false) {
     override fun toString() = "ComicEntry($nonce)"
 }
 
@@ -210,7 +210,7 @@ private val BackStackSaver = listSaver<SnapshotStateList<Any>, String>(
 private val SimpleRoutes: Map<String, Any> = mapOf(
     "home" to Home, "appearance" to AppearanceRoute, "categories" to CategoriesRoute, "speech" to SpeechRoute, "comic-reader" to ComicReaderRoute, "update-errors" to UpdateErrorsRoute,
     "statistics" to StatisticsRoute, "data" to DataRoute, "about" to AboutRoute, "licenses" to LicensesRoute,
-    "privacy" to PrivacyRoute, "downloads" to DownloadsRoute, "settings" to SettingsRoute, "comic-repos" to ComicRepositories,
+    "privacy" to PrivacyRoute, "downloads" to DownloadsRoute, "settings" to SettingsRoute,
 )
 
 private fun encodeRoute(route: Any): String? {
@@ -229,12 +229,13 @@ private fun encodeRoute(route: Any): String? {
         is GlobalSearch -> JSONObject().put("r", "search").put("q", route.query).put("nonce", route.nonce)
             .apply { route.migrateFrom?.let { put("from", it) } }
         is MigrateSource -> JSONObject().put("r", "migrate").apply { route.sourceId?.let { put("id", it) } }
-        is ComicSource -> JSONObject().put("r", "comics").put("id", route.sourceId).put("latest", route.latest)
-        is ExtensionSettings -> JSONObject().put("r", "ext-settings").put("id", route.sourceId)
-        is ComicSearch -> JSONObject().put("r", "comic-search").put("q", route.query).put("nonce", route.nonce)
+        is ComicSource -> JSONObject().put("r", "comics").put("id", route.sourceId).put("latest", route.latest).put("anime", route.anime)
+        is ExtensionSettings -> JSONObject().put("r", "ext-settings").put("id", route.sourceId).put("anime", route.anime)
+        is ComicRepositories -> JSONObject().put("r", "comic-repos").put("anime", route.anime)
+        is ComicSearch -> JSONObject().put("r", "comic-search").put("q", route.query).put("nonce", route.nonce).put("anime", route.anime)
             .apply { route.migrateFrom?.let { put("from", it) } }
         is ComicEntry -> JSONObject().put("r", "comic").put("id", route.sourceId).put("url", route.url).put("title", route.title)
-            .put("nonce", route.nonce).apply { route.cover?.takeIf { it.length < 2048 }?.let { put("cover", it) } }
+            .put("nonce", route.nonce).put("anime", route.anime).apply { route.cover?.takeIf { it.length < 2048 }?.let { put("cover", it) } }
         is WebNovel -> JSONObject().put("r", "novel").put("source", route.sourceId).put("path", route.path)
             .put("name", route.name).put("nonce", route.nonce)
             // Inline (data:) covers can be large; the page shows the novel's own once it loads.
@@ -260,15 +261,21 @@ private fun decodeRoute(saved: String): Any? = runCatching {
         "source" -> WebSource(o.getString("id"), o.optBoolean("latest"))
         "search" -> GlobalSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
         "migrate" -> MigrateSource(o.optString("id").ifEmpty { null })
-        "comics" -> ComicSource(o.getLong("id"), o.optBoolean("latest"))
-        "ext-settings" -> ExtensionSettings(o.getLong("id"))
-        "comic-search" -> ComicSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"))
-        "comic" -> ComicEntry(o.getLong("id"), o.getString("url"), o.optString("title"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
+        "comics" -> ComicSource(o.getLong("id"), o.optBoolean("latest"), o.optBoolean("anime"))
+        "ext-settings" -> ExtensionSettings(o.getLong("id"), o.optBoolean("anime"))
+        "comic-repos" -> ComicRepositories(o.optBoolean("anime"))
+        "comic-search" -> ComicSearch(o.getString("q"), o.optString("from").ifEmpty { null }, o.getLong("nonce"), o.optBoolean("anime"))
+        "comic" -> ComicEntry(o.getLong("id"), o.getString("url"), o.optString("title"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"), o.optBoolean("anime"))
         "novel" -> WebNovel(o.getString("source"), o.getString("path"), o.getString("name"), o.optString("cover").ifEmpty { null }, o.getLong("nonce"))
         "web" -> WebPage(o.getString("url"), o.getString("title"), o.getLong("nonce"))
         else -> null
     }
 }.getOrNull()
+
+// Comics' sources are Mihon's extensions; anime's, Aniyomi's (each with its own Browse choices).
+private fun SylphApplication.extOf(anime: Boolean) = if (anime) aniyomi else tachiyomi
+private fun SylphApplication.novelsOf(anime: Boolean) = if (anime) aniyomiNovels else tachiyomiNovels
+private fun SylphApplication.prefsOf(anime: Boolean) = if (anime) animeSourcePrefs else sourcePrefs
 
 /** How a book is opened. */
 private enum class Opened { TEXT, PAGES, VIDEO, AUDIO }
@@ -306,7 +313,9 @@ fun SylphApp(
     val backStack = rememberSaveable(saver = BackStackSaver) { mutableStateListOf<Any>(Home) }
     val push: (Any) -> Unit = { backStack.add(it) }
     val storage by app.storageSettings.state.collectAsStateWithLifecycle()
-    val comicSources by app.tachiyomi.installed.collectAsStateWithLifecycle()
+    val mihonSources by app.tachiyomi.installed.collectAsStateWithLifecycle()
+    val animeSources by app.aniyomi.installed.collectAsStateWithLifecycle()
+    val comicSources = mihonSources + animeSources
     val sources by app.webNovels.extensions.installed.collectAsStateWithLifecycle()
     val downloadedOnly by app.modes.downloadedOnly.collectAsStateWithLifecycle()
     val incognito by app.modes.incognito.collectAsStateWithLifecycle()
@@ -356,7 +365,11 @@ fun SylphApp(
     }
     // Comics are found at Mihon sources; novels at LNReader sources.
     val migrateSearch: (key: String, title: String) -> Any = { bookKey, title ->
-        if (bookKey.startsWith("web:" + TachiyomiNovels.PREFIX) || app.library.isComic(bookKey)) ComicSearch(title, bookKey) else GlobalSearch(title, migrateFrom = bookKey)
+        when {
+            bookKey.startsWith("web:" + TachiyomiNovels.ANIME_PREFIX) -> ComicSearch(title, bookKey, anime = true)
+            bookKey.startsWith("web:" + TachiyomiNovels.PREFIX) || app.library.isComic(bookKey) -> ComicSearch(title, bookKey)
+            else -> GlobalSearch(title, migrateFrom = bookKey)
+        }
     }
 
     NavDisplay(
@@ -497,7 +510,8 @@ fun SylphApp(
                         onMigrate = if (comicSources.isNotEmpty() || sources.isNotEmpty()) { { key, title -> push(migrateSearch(key, title)) } } else null,
                         onWebView = { key ->
                             val source = key.removePrefix("web:").substringBefore(':')
-                            val site = source.removePrefix("tachiyomi.").toLongOrNull()?.let(app.tachiyomiNovels::siteUrl)
+                            val novels = app.webNovels.extensionSourcesOf(source)
+                            val site = novels?.id(source)?.let(novels::siteUrl)
                             if (site != null) push(WebPage(site, app.library.onlineSourceName(key) ?: "Source"))
                         },
                     )
@@ -569,42 +583,42 @@ fun SylphApp(
                     onMigrated = { done -> afterMigration(key, done) },
                 )
             }
-            entry<ComicRepositories> {
-                ComicRepositoriesScreen(app.tachiyomi, onBack = { backStack.removeLastOrNull() })
+            entry<ComicRepositories> { key ->
+                ComicRepositoriesScreen(app.extOf(key.anime), onBack = { backStack.removeLastOrNull() })
             }
             entry<ExtensionSettings> { key ->
-                ExtensionSettingsScreen(app.tachiyomi, key.sourceId, onBack = { backStack.removeLastOrNull() })
+                ExtensionSettingsScreen(app.extOf(key.anime), key.sourceId, onBack = { backStack.removeLastOrNull() })
             }
             entry<ComicSearch> { key ->
                 ComicSearchScreen(
                     web = app.webNovels,
-                    extensions = app.tachiyomi,
-                    novels = app.tachiyomiNovels,
-                    prefs = app.sourcePrefs,
+                    extensions = app.extOf(key.anime),
+                    novels = app.novelsOf(key.anime),
+                    prefs = app.prefsOf(key.anime),
                     initialQuery = key.query,
                     migrateFrom = key.migrateFrom,
                     onBack = { backStack.removeLastOrNull() },
-                    onOpen = { id, url, title, cover -> push(ComicEntry(id, url, title, cover)) },
-                    onOpenSource = { id -> push(ComicSource(id)) },
+                    onOpen = { id, url, title, cover -> push(ComicEntry(id, url, title, cover, anime = key.anime)) },
+                    onOpenSource = { id -> push(ComicSource(id, anime = key.anime)) },
                     onMigrated = { done -> afterMigration(key, done) },
                 )
             }
             entry<ComicSource> { key ->
                 val keys by app.webNovels.libraryKeys.collectAsStateWithLifecycle(emptySet())
                 ComicSourceScreen(
-                    novels = app.tachiyomiNovels,
+                    novels = app.novelsOf(key.anime),
                     libraryKeys = keys,
                     sourceId = key.sourceId,
                     latest = key.latest,
                     onBack = { backStack.removeLastOrNull() },
-                    onOpen = { url, title, cover -> push(ComicEntry(key.sourceId, url, title, cover)) },
+                    onOpen = { url, title, cover -> push(ComicEntry(key.sourceId, url, title, cover, anime = key.anime)) },
                     onWebView = { url, title -> push(WebPage(url, title)) },
                 )
             }
             entry<ComicEntry> { key ->
                 ComicEntryScreen(
                     web = app.webNovels,
-                    novels = app.tachiyomiNovels,
+                    novels = app.novelsOf(key.anime),
                     sourceId = key.sourceId,
                     url = key.url,
                     title = key.title,
@@ -635,7 +649,8 @@ fun SylphApp(
                 )
             }
             entry<WebPage> { key ->
-                WebPageScreen(key.url, key.title, app.webUserAgent, onBack = { backStack.removeLastOrNull() })
+                val headers = remember(key.url) { app.tachiyomi.webHeaders(key.url) ?: app.aniyomi.webHeaders(key.url) ?: emptyMap() }
+                WebPageScreen(key.url, key.title, app.webUserAgent, onBack = { backStack.removeLastOrNull() }, headers = headers)
             }
             entry<PrivacyRoute> {
                 SubScreen("Privacy policy", onBack = { backStack.removeLastOrNull() }) { PrivacyPolicyScreen() }
@@ -802,18 +817,18 @@ private fun HomeScreen(
                 Tab.BROWSE -> BrowseScreen(
                     app.browse,
                     app.webNovels,
-                    app.sourcePrefs,
+                    app.prefsOf(shelf == Shelf.ANIME),
                     onOpen = { c -> push(CatalogueFeed(c.id, c.url, c.title)) },
                     onOpenSource = { id, latest -> push(WebSource(id, latest)) },
                     onGlobalSearch = { push(GlobalSearch("")) },
                     onMigrateSource = { push(MigrateSource(it)) },
                     shelf = shelf,
-                    comics = app.tachiyomi,
-                    onOpenComicSource = { id, latest -> push(ComicSource(id, latest)) },
-                    onComicSearch = { push(ComicSearch("")) },
-                    onComicSettings = { push(ExtensionSettings(it)) },
-                    onComicRepositories = { push(ComicRepositories) },
-                    onOpenComic = { id, url, title, cover -> push(ComicEntry(id, url, title, cover)) },
+                    comics = app.extOf(shelf == Shelf.ANIME),
+                    onOpenComicSource = { id, latest -> push(ComicSource(id, latest, anime = shelf == Shelf.ANIME)) },
+                    onComicSearch = { push(ComicSearch("", anime = shelf == Shelf.ANIME)) },
+                    onComicSettings = { push(ExtensionSettings(it, anime = shelf == Shelf.ANIME)) },
+                    onComicRepositories = { push(ComicRepositories(anime = shelf == Shelf.ANIME)) },
+                    onOpenComic = { id, url, title, cover -> push(ComicEntry(id, url, title, cover, anime = shelf == Shelf.ANIME)) },
                 )
                 Tab.MORE -> {
                     val downloads by app.library.downloads.collectAsStateWithLifecycle()

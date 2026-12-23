@@ -148,7 +148,7 @@ fun ComicSearchScreen(
     onMigrated: (MigrationState.Done) -> Unit,
 ) {
     val context = LocalContext.current
-    val vm = viewModel(key = "comic-search:$migrateFrom") { ComicSearchViewModel(extensions, novels, prefs) }
+    val vm = viewModel(key = "comic-search:${novels.prefix}$migrateFrom") { ComicSearchViewModel(extensions, novels, prefs) }
     val state by vm.state.collectAsStateWithLifecycle()
     val pinnedOnly by prefs.searchPinnedOnly.collectAsStateWithLifecycle()
     val libraryBooks by web.libraryBooks.collectAsStateWithLifecycle(emptyList())
@@ -190,7 +190,7 @@ fun ComicSearchScreen(
                     TextField(
                         value = query,
                         onValueChange = { query = it },
-                        placeholder = { Text(if (migrateFrom != null) "Find it at another source" else "Search all comic sources", maxLines = 1) },
+                        placeholder = { Text(if (migrateFrom != null) "Find it at another source" else "Search all sources", maxLines = 1) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { search() }),
@@ -233,7 +233,7 @@ fun ComicSearchScreen(
                 if (state.query.isNotEmpty() && state.results.isEmpty()) {
                     item {
                         Text(
-                            if (pinnedOnly) "No pinned comic sources. Pin sources in Browse, or choose All." else "No comic sources installed. Install Mihon extensions in Browse › Extensions.",
+                            if (pinnedOnly) "No pinned sources. Pin sources in Browse, or choose All." else "No sources installed. Install ${extensions.flavor.app} extensions in Browse › Extensions.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),
@@ -244,14 +244,14 @@ fun ComicSearchScreen(
                     ComicResults(
                         r,
                         iconUrl = extensions.iconUrlFor(r.source.id),
-                        inLibrary = { m -> libraryBooks.any { it.key == WebKeyOf(r.source.id, m.url) } },
-                        isFrom = { m -> WebKeyOf(r.source.id, m.url) == migrateFrom },
+                        inLibrary = { m -> libraryBooks.any { it.key == novels.webKey(r.source.id, m.url) } },
+                        isFrom = { m -> novels.webKey(r.source.id, m.url) == migrateFrom },
                         onOpenSource = { onOpenSource(r.source.id) },
                         onOpen = { m ->
                             val title = runCatching { m.title }.getOrDefault("")
                             when {
                                 migrateFrom == null -> onOpen(r.source.id, m.url, title, m.thumbnail_url)
-                                WebKeyOf(r.source.id, m.url) == migrateFrom -> Unit
+                                novels.webKey(r.source.id, m.url) == migrateFrom -> Unit
                                 else -> target = r.source to m
                             }
                         },
@@ -271,7 +271,7 @@ fun ComicSearchScreen(
             onDismiss = { target = null },
             onConfirm = { options, replace ->
                 target = null
-                web.migrate(from.key, TachiyomiNovels.sourceKey(pick.first.id), pick.second.url, title, options, replace)
+                web.migrate(from.key, novels.keyOf(pick.first.id), pick.second.url, title, options, replace)
             },
         )
     }

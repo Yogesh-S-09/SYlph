@@ -59,7 +59,12 @@ class WebNovels(
     val userAgent: () -> String,
     /** Mihon sources (comics), when their extensions are supported. */
     val tachiyomi: TachiyomiNovels? = null,
+    /** Aniyomi sources (anime). */
+    val aniyomi: TachiyomiNovels? = null,
 ) {
+    /** The Mihon or Aniyomi sources [source] belongs to; null for LNReader's. */
+    fun extensionSourcesOf(source: String): TachiyomiNovels? = listOfNotNull(tachiyomi, aniyomi).firstOrNull { it.owns(source) }
+
     private val _adding = MutableStateFlow<Map<String, AddState>>(emptyMap())
 
     /** By library key. */
@@ -90,9 +95,7 @@ class WebNovels(
                 val to = keyOf(source, path)
                 if (to == from) throw IllegalArgumentException("That is the novel being migrated")
                 if (library.library.first().none { it.key == to }) {
-                    val novel = if (source.startsWith(TachiyomiNovels.PREFIX)) {
-                        (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
-                    } else {
+                    val novel = extensionSourcesOf(source)?.novel(source, path) ?: run {
                         novels.novel(source, path)
                     }
                     if (novel.chapters.isEmpty()) throw IOException("The source lists no chapters for this book")
@@ -134,9 +137,7 @@ class WebNovels(
     suspend fun openBrowsed(source: String, path: String): String {
         val key = keyOf(source, path)
         if (library.book(key).first() != null) return key
-        val novel = if (source.startsWith(TachiyomiNovels.PREFIX)) {
-            (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
-        } else {
+        val novel = extensionSourcesOf(source)?.novel(source, path) ?: run {
             novels.novel(source, path)
         }
         return library.addOnline(source, path, novel, inLibrary = false)
@@ -149,7 +150,7 @@ class WebNovels(
         scope.launch {
             try {
                 val novel = when {
-                    source.startsWith(TachiyomiNovels.PREFIX) -> (tachiyomi ?: throw IOException("Mihon sources aren't available")).novel(source, path)
+                    extensionSourcesOf(source) != null -> extensionSourcesOf(source)!!.novel(source, path)
                     preview != null -> novels.complete(source, path, preview)
                     else -> novels.novel(source, path)
                 }
@@ -229,6 +230,8 @@ class PluginNovels(
     }
 
     override fun sourceName(source: String): String? = extensions().nameOf(source)
+
+    override fun sourceIcon(source: String): String? = extensions().installed.value.firstOrNull { it.id == source }?.iconUrl
 
     override fun sourceLanguage(source: String): String? =
         extensions().installed.value.firstOrNull { it.id == source }?.lang?.let(::languageCode)

@@ -45,12 +45,15 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /**
  * A source's site in Sylph's own browser. Its cookies are the ones source requests send, and it
  * uses the same user agent: passing a site's bot check ("Just a moment…") or signing in here
- * lets the source in too.
+ * lets the source in too. [headers]: those of the source the site belongs to, whose User-Agent
+ * (NetMirror's, say) replaces [userAgent], as in Mihon's WebView.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun WebPageScreen(url: String, title: String, userAgent: String, onBack: () -> Unit) {
+fun WebPageScreen(url: String, title: String, userAgent: String, onBack: () -> Unit, headers: Map<String, String> = emptyMap()) {
+    val agent = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value?.takeIf { it.isNotBlank() } ?: userAgent
+    val extra = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
     val context = LocalContext.current
     var pageTitle by remember { mutableStateOf(title) }
     var pageUrl by remember { mutableStateOf(url) }
@@ -124,7 +127,7 @@ fun WebPageScreen(url: String, title: String, userAgent: String, onBack: () -> U
                     WebView(ctx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.userAgentString = userAgent
+                        settings.userAgentString = agent
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
                         settings.loadWithOverviewMode = true
@@ -162,7 +165,7 @@ fun WebPageScreen(url: String, title: String, userAgent: String, onBack: () -> U
                                 if (!title.isNullOrBlank()) pageTitle = title
                             }
                         }
-                        loadUrl(url)
+                        loadUrl(url, extra)
                         view = this
                     }
                 },

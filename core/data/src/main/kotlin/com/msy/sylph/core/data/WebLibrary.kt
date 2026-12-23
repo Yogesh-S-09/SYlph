@@ -10,6 +10,7 @@ import com.msy.sylph.core.model.MediaKind
 import com.msy.sylph.core.model.Page
 import com.msy.sylph.core.model.PageBook
 import com.msy.sylph.core.model.SourceId
+import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.reader.epub.HtmlBlocks
 import java.io.File
 import java.security.MessageDigest
@@ -55,6 +56,9 @@ interface OnlineNovels {
     /** The source's language code ("en"), if it is installed and says. */
     fun sourceLanguage(source: String): String? = null
 
+    /** The source's logo (its extension's or plugin's), as an address images load from; null if none. */
+    fun sourceIcon(source: String): String? = null
+
     /** The web page of a novel or chapter, to open in a browser. */
     suspend fun webUrl(source: String, path: String, isNovel: Boolean): String?
 
@@ -66,6 +70,10 @@ interface OnlineNovels {
 
     /** The picture of a page from [pages], fetched the way the source needs. */
     suspend fun pageImage(source: String, page: Page): ByteArray = throw UnsupportedOperationException("$source has no pages")
+
+    /** What plays for an episode (sources whose [kindOf] is ANIME); [memo]: what the source kept with it. */
+    suspend fun streams(source: String, path: String, memo: String? = null): InstallmentContent.Streams =
+        throw UnsupportedOperationException("$source has no videos")
 }
 
 data class OnlineNovel(
@@ -89,6 +97,11 @@ data class OnlineChapter(
     val memo: String? = null,
     /** The group that translated it (comics' scanlators). */
     val scanlator: String? = null,
+    /** The part of the series it belongs to (an anime's season), shown as a group of the list. */
+    val section: String? = null,
+    /** A picture of it (an episode's still), and what it is about. */
+    val preview: String? = null,
+    val summary: String? = null,
 )
 
 /** Library keys of novels from online sources: `web:<source>:<path>`. EPUBs are keyed by their file. */
@@ -233,9 +246,7 @@ class WebLibrary(
         val fresh = sources.novel(source, path, old?.novel?.memo)
         if (fresh.chapters.isEmpty() && !old?.novel?.chapters.isNullOrEmpty()) error("The source listed no chapters; the ones kept stay")
         val (stored, _) = save(key, fresh, replace = true)
-        val at = stored.novel.chapters.withIndex().associate { (i, c) -> c.path to i }
-        val moves = old?.novel?.chapters.orEmpty().withIndex().mapNotNull { (i, c) -> at[c.path]?.let { i to it } }.toMap()
-        return stored to moves
+        return stored to match(old?.novel?.chapters.orEmpty(), stored.novel.chapters)
     }
 
     /** The novel's details from the source again; returns how many chapters are new. */
@@ -250,7 +261,11 @@ class WebLibrary(
     /** Opens the novel, fetching its details first if they aren't kept (a restored library). */
     suspend fun open(key: String): Book {
         val stored = stored(key) ?: refresh(key).first
-        return if (sources.kindOf(stored.source) == MediaKind.MANGA) WebPagesBook(key, stored) else WebNovelBook(key, stored)
+        return when (sources.kindOf(stored.source)) {
+            MediaKind.MANGA -> WebPagesBook(key, stored)
+            MediaKind.ANIME -> WebStreamsBook(key, stored)
+            else -> WebNovelBook(key, stored)
+        }
     }
 
     /** The chapter's HTML: kept, or fetched and kept. */
@@ -322,6 +337,8 @@ class WebLibrary(
      */
     fun download(key: String, indices: Collection<Int>) {
         if (indices.isEmpty()) return
+        // Episodes stream; saving videos isn't offered (yet).
+        if (kindOf(key) == MediaKind.ANIME) return
         wanted.getOrPut(key) { java.util.Collections.synchronizedSortedSet(java.util.TreeSet()) }.addAll(indices)
         if (downloadJobs[key]?.isActive == true) {
             // The running download takes the new chapters too.
@@ -409,6 +426,8 @@ class WebLibrary(
 
     fun sourceLanguage(key: String): String? = WebKey.parse(key)?.let { sources.sourceLanguage(it.first) }
 
+    fun sourceIcon(key: String): String? = WebKey.parse(key)?.let { sources.sourceIcon(it.first) }
+
     /** What the entry is (by its source): a novel, or a comic read page by page. */
     fun kindOf(key: String): MediaKind = WebKey.parse(key)?.let { sources.kindOf(it.first) } ?: MediaKind.NOVEL
 
@@ -467,6 +486,9 @@ class WebLibrary(
                             releaseTime = c.optString("released").takeIf { it.isNotBlank() },
                             memo = c.optString("memo").takeIf { it.isNotBlank() },
                             scanlator = c.optString("scanlator").takeIf { it.isNotBlank() },
+                            section = c.optString("section").takeIf { it.isNotBlank() },
+                            preview = c.optString("preview").takeIf { it.isNotBlank() },
+                            summary = c.optString("summary").takeIf { it.isNotBlank() },
                         )
                     },
                 ),
@@ -495,6 +517,9 @@ class WebLibrary(
                         c.releaseTime?.let { put("released", it) }
                         c.memo?.let { put("memo", it) }
                         c.scanlator?.let { put("scanlator", it) }
+                        c.section?.let { put("section", it) }
+                        c.preview?.let { put("preview", it) }
+                        c.summary?.let { put("summary", it) }
                     }
             }))
         val file = File(dir, NOVEL)
@@ -526,6 +551,7 @@ class WebLibrary(
             Installment(
                 sourceId, key, c.path, c.title.ifBlank { "Chapter ${i + 1}" }, number = c.number,
                 uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse), group = c.scanlator,
+                sections = listOfNotNull(c.section), thumbnailUrl = c.preview, summary = c.summary,
             )
         }
 
@@ -538,6 +564,38 @@ class WebLibrary(
                     sources.pages(stored.source, installment.key, stored.novel.chapters.firstOrNull { it.path == installment.key }?.memo),
                 )
             }
+        }
+
+        override fun close() = Unit
+    }
+
+    /** An anime from an online source: what plays is asked for when an episode starts. */
+    private inner class WebStreamsBook(private val key: String, private val stored: Stored) : StreamBook {
+        private val sourceId = SourceId("aniyomi:${stored.source}")
+
+        override val entry = Entry(
+            sourceId = sourceId,
+            key = key,
+            kind = MediaKind.ANIME,
+            title = stored.novel.title,
+            authors = stored.novel.authors,
+            coverUrl = stored.cover?.let { Uri.fromFile(it).toString() } ?: stored.novel.coverUrl,
+            description = stored.novel.description,
+            genres = stored.novel.genres,
+            status = stored.novel.status,
+        )
+
+        override val installments: List<Installment> = stored.novel.chapters.mapIndexed { i, c ->
+            Installment(
+                sourceId, key, c.path, c.title.ifBlank { "Episode ${i + 1}" }, number = c.number,
+                uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse), group = c.scanlator,
+                sections = listOfNotNull(c.section), thumbnailUrl = c.preview, summary = c.summary,
+            )
+        }
+
+        override suspend fun streams(installment: Installment): Result<InstallmentContent.Streams> = runCatching {
+            if (downloadedOnly()) throw IllegalStateException("Episodes aren't downloaded. Turn off Downloaded only in More to watch.")
+            sources.streams(stored.source, installment.key, stored.novel.chapters.firstOrNull { it.path == installment.key }?.memo)
         }
 
         override fun close() = Unit
@@ -568,6 +626,7 @@ class WebLibrary(
                 number = c.number,
                 uploadedAtEpochMs = c.releaseTime?.let(ReleaseDates::parse),
                 group = c.scanlator,
+                sections = listOfNotNull(c.section),
             )
         }
 
@@ -619,9 +678,37 @@ class WebLibrary(
             // A source may list a chapter twice; progress is kept by place, so keep the first.
             val fresh = freshList.distinctBy { it.path }
             if (old.isEmpty()) return fresh
-            val byPath = fresh.associateBy { it.path }
-            val known = old.mapTo(HashSet()) { it.path }
-            return old.map { byPath[it.path] ?: it } + fresh.filter { it.path !in known }
+            val m = match(old, fresh)
+            val taken = m.values.toHashSet()
+            return old.mapIndexed { i, c -> m[i]?.let { fresh[it] } ?: c } + fresh.filterIndexed { i, _ -> i !in taken }
+        }
+
+        /**
+         * Which chapter of [fresh] each one of [old] is (old index → fresh index). By address first;
+         * some sources put a token or a time in it that changes on every fetch, so the ones left
+         * are matched by part and number, then by part and title, as Mihon keeps read chapters
+         * whose address changed. A number or title only counts when it is one chapter's alone.
+         */
+        internal fun match(old: List<OnlineChapter>, fresh: List<OnlineChapter>): Map<Int, Int> {
+            val moves = HashMap<Int, Int>()
+            val at = HashMap<String, Int>()
+            fresh.forEachIndexed { i, c -> at.putIfAbsent(c.path, i) }
+            old.forEachIndexed { i, c -> at[c.path]?.let { moves[i] = it } }
+            if (moves.size == old.size) return moves
+            fun pass(keyOf: (OnlineChapter) -> Any?) {
+                val taken = moves.values.toHashSet()
+                fun unique(list: List<OnlineChapter>, skip: (Int) -> Boolean): Map<Any, Int> =
+                    list.withIndex().filterNot { skip(it.index) }
+                        .mapNotNull { (i, c) -> keyOf(c)?.let { it to i } }
+                        .groupBy({ it.first }, { it.second })
+                        .filterValues { it.size == 1 }.mapValues { it.value.single() }
+                val left = unique(old) { it in moves }
+                val right = unique(fresh) { it in taken }
+                for ((k, i) in left) right[k]?.let { moves[i] = it }
+            }
+            pass { c -> c.number?.takeIf { it >= 0 }?.let { Triple(c.section, it, c.scanlator) } }
+            pass { c -> c.title.trim().lowercase().takeIf { it.isNotEmpty() }?.let { c.section to it } }
+            return moves
         }
 
         /** The folder (under `files/web`) an online book's details and cover are kept in. */

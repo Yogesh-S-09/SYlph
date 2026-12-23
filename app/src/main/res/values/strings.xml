@@ -2,4 +2,6 @@
     <string name="app_name">Sylph</string>
     <string name="shortcut_listen_short">Listen</string>
     <string name="shortcut_listen_long">Continue listening</string>
+    <string name="video_downloads_channel">Episode downloads</string>
+    <string name="video_downloads_channel_description">Anime episodes being downloaded</string>
 </resources>

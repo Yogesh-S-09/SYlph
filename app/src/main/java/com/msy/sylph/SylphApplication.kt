@@ -51,6 +51,7 @@ import com.msy.sylph.reader.epub.EpubLibrary
 import com.msy.sylph.reader.local.LocalMedia
 import com.msy.sylph.settings.AppearanceStore
 import com.msy.sylph.source.lnreader.LnReaderExtensions
+import com.msy.sylph.source.tachiyomi.ExtensionFlavor
 import com.msy.sylph.source.tachiyomi.TachiyomiExtensions
 import com.msy.sylph.tts.android.AndroidTtsEngine
 import com.msy.sylph.tts.api.FileTtsEngine
@@ -94,11 +95,13 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     }
     /** Library updates (pull to refresh), shown in a notification while they run. */
     val libraryUpdater: LibraryUpdater by lazy {
-        LibraryUpdater(library, appScope, java.io.File(filesDir, "update-errors.json"), extensionsReady = tachiyomi.loaded,
-            repositoriesChanged = tachiyomi.repositories,
+        LibraryUpdater(library, appScope, java.io.File(filesDir, "update-errors.json"),
+            extensionsReady = kotlinx.coroutines.flow.combine(tachiyomi.loaded, aniyomi.loaded) { comics, anime -> comics && anime },
+            repositoriesChanged = kotlinx.coroutines.flow.combine(tachiyomi.repositories, aniyomi.repositories) { a, b -> a to b },
             repositoryName = { source ->
-                source.removePrefix("tachiyomi.").toLongOrNull()?.let(tachiyomi::sourceInRepositories)?.let { (name, ext) ->
-                    if (name.equals(ext.name, ignoreCase = true)) name else "$name (${ext.name} extension)"
+                val (ext, novels) = if (source.startsWith(TachiyomiNovels.ANIME_PREFIX)) aniyomi to aniyomiNovels else tachiyomi to tachiyomiNovels
+                novels.id(source)?.let(ext::sourceInRepositories)?.let { (name, e) ->
+                    if (name.equals(e.name, ignoreCase = true)) name else "$name (${e.name} extension)"
                 }
             },
         ) {
@@ -107,7 +110,12 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     }
 
     /** The Comics library as Mihon / TachiyomiSY backups, and theirs (and Aniyomi's) restored into it. */
-    val comicBackups: ComicBackups by lazy { ComicBackups(library, AppComicBackupHost(this, tachiyomi)) }
+    val comicBackups: ComicBackups by lazy { ComicBackups(library, AppComicBackupHost(this, tachiyomi, aniyomi)) }
+
+    /** Anime episodes downloaded for watching offline (Media3, in [com.msy.sylph.data.VideoDownloadService]). */
+    val videoDownloads: com.msy.sylph.feature.player.VideoDownloader by lazy {
+        com.msy.sylph.feature.player.VideoDownloader(this, library, appScope, com.msy.sylph.data.VideoDownloadService::class.java)
+    }
 
     /** Incognito mode and Downloaded only (More). */
     val modes: ReadingModes by lazy { ReadingModes(this) }
@@ -116,7 +124,7 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
             databases, EpubLibrary(this), java.io.File(filesDir, "covers"), webLibrary,
             incognito = { modes.incognito.value },
             local = localMedia,
-        )
+        ).also { it.episodeDownloadsSource = { videoDownloads } }
     }
     val listening: ListeningSession by lazy { ListeningSession(this, library, listenHub, speechSettings, appScope) }
 
@@ -209,15 +217,20 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
     /** Mihon extensions (comics), installed privately. */
     val tachiyomi: TachiyomiExtensions by lazy { TachiyomiExtensions(this, sourcesHttp, userAgent = { webUserAgent }) }
     val tachiyomiNovels: TachiyomiNovels by lazy { TachiyomiNovels(tachiyomi) }
+    /** Aniyomi extensions (anime), installed privately, apart from the comics ones. */
+    val aniyomi: TachiyomiExtensions by lazy { TachiyomiExtensions(this, sourcesHttp, userAgent = { webUserAgent }, flavor = ExtensionFlavor.ANIYOMI) }
+    val aniyomiNovels: TachiyomiNovels by lazy { TachiyomiNovels(aniyomi) }
+    /** The Anime library's Browse choices (pins, feed, languages), apart from the comics ones. */
+    val animeSourcePrefs: SourcePreferences by lazy { SourcePreferences(this, "browse-anime") }
 
     private val webLibrary: WebLibrary by lazy {
         WebLibrary(
-            java.io.File(filesDir, "web"), java.io.File(filesDir, "web-chapters"), OnlineSources(pluginNovels, tachiyomiNovels), appScope,
+            java.io.File(filesDir, "web"), java.io.File(filesDir, "web-chapters"), OnlineSources(pluginNovels, tachiyomiNovels, aniyomiNovels), appScope,
             downloadedOnly = { modes.downloadedOnly.value },
         )
     }
     val sourcePrefs: SourcePreferences by lazy { SourcePreferences(this) }
-    val webNovels: WebNovels by lazy { WebNovels(extensions, pluginNovels, library, appScope, userAgent = { webUserAgent }, tachiyomi = tachiyomiNovels) }
+    val webNovels: WebNovels by lazy { WebNovels(extensions, pluginNovels, library, appScope, userAgent = { webUserAgent }, tachiyomi = tachiyomiNovels, aniyomi = aniyomiNovels) }
 
     /** Covers from catalogues load through [http], so they get the same sign-in. */
     override fun newImageLoader(context: PlatformContext): ImageLoader = ImageLoader.Builder(context)
@@ -262,6 +275,13 @@ class SylphApplication : Application(), PlaybackHost, AudiobookHost, SingletonIm
         })
         // Mihon extensions load first, on their own: comic sources and series pages need them.
         appScope.launch { withContext(Dispatchers.IO) { runCatching { tachiyomi.loadInstalled() } } }
+        appScope.launch { withContext(Dispatchers.IO) { runCatching { aniyomi.loadInstalled() } } }
+        // Episode downloads left unfinished carry on (Media3 starts its service while some are left).
+        if (java.io.File(filesDir, "video-downloads").exists()) {
+            appScope.launch {
+                withContext(Dispatchers.IO) { videoDownloads }.carryOn()
+            }
+        }
         // Books imported before the library database existed.
         appScope.launch {
             // Comics and anime move to their own databases (once, from 0.6.2 on).

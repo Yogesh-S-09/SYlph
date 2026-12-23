@@ -10,6 +10,8 @@ dependencies {
     implementation(libs.media3.exoplayer.dash)
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
+    // FFmpeg audio decoders for what the phone can't decode itself (E-AC-3, AC-3, DTS, TrueHD).
+    implementation(libs.nextlib.media3ext)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)

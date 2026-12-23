@@ -26,16 +26,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -52,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -69,18 +63,24 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.withFfmpegSubtitles
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.VisitMode
-import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.core.model.Installment
 import com.msy.sylph.core.model.Stream
+import com.msy.sylph.core.model.VideoChapter
 import com.msy.sylph.core.model.StreamBook
 import com.msy.sylph.core.model.SubtitleTrack
 import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -92,9 +92,12 @@ class VideoPlayerViewModel(
     private val repo: LibraryRepository,
     private val key: String,
     startEpisode: Int?,
+    private val prefs: android.content.SharedPreferences? = null,
 ) : ViewModel() {
     data class State(
         val title: String = "",
+        /** The series' cover (a file or an address), for Android's media controls. */
+        val cover: String? = null,
         val episodes: List<Installment> = emptyList(),
         val episode: Int = 0,
         /** The streams to choose from (a source's qualities); the first plays. */
@@ -104,12 +107,30 @@ class VideoPlayerViewModel(
         val startMs: Long = 0,
         val error: String? = null,
         val loading: Boolean = true,
+        /** Several videos and none chosen yet: the list to choose from shows. */
+        val picking: Boolean = false,
+        /** Ask which video to play when an episode has several (the player's menu turns it off). */
+        val ask: Boolean = true,
+        /** The episode is downloaded: it plays from the phone. */
+        val offline: VideoDownloader.Offline? = null,
     )
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
     private var book: StreamBook? = null
     private var watchedSince = System.currentTimeMillis()
+
+    /** The video last chosen by hand: the next episodes play the one of the same name (else quality), unasked. */
+    private var lastChoice: Stream? = null
+
+    init {
+        _state.update { it.copy(ask = prefs?.getBoolean(ASK, true) ?: true) }
+    }
+
+    fun setAsk(ask: Boolean) {
+        prefs?.edit()?.putBoolean(ASK, ask)?.apply()
+        _state.update { it.copy(ask = ask) }
+    }
 
     init {
         viewModelScope.launch {
@@ -123,25 +144,55 @@ class VideoPlayerViewModel(
             }
             book = streams
             _state.update { it.copy(title = streams.entry.title, episodes = streams.installments) }
+            val cover = repo.coverPath(key) ?: streams.entry.coverUrl
+            _state.update { it.copy(cover = cover) }
             val saved = repo.progress(key)
             val episode = (startEpisode ?: saved?.chapterIndex ?: 0).coerceIn(0, (streams.installments.size - 1).coerceAtLeast(0))
-            // A finished episode starts over; otherwise where it was left.
-            val at = saved?.takeIf { it.chapterIndex == episode && it.chapterFraction < 0.98f }?.charOffset?.toLong() ?: 0L
-            load(episode, at)
+            load(episode)
         }
     }
 
-    fun load(episode: Int, startMs: Long = 0) {
+    /**
+     * Where [episode] starts: where it was left, but from the beginning once it's watched (or
+     * was left in its ending), so a watched episode plays again instead of stopping at its end.
+     */
+    private suspend fun startOf(episode: Int): Long {
+        val mine = repo.chapterProgress(key, episode)
+        if (mine?.read == true) return 0L
+        val last = repo.progress(key)?.takeIf { it.chapterIndex == episode }
+        if (last != null) return if (last.chapterFraction >= STARTS_OVER) 0L else last.charOffset.toLong()
+        return mine?.takeIf { it.furthest < STARTS_OVER }?.charOffset?.toLong() ?: 0L
+    }
+
+    /** Plays [episode] from [startMs], or from where it was left ([startOf]). */
+    fun load(episode: Int, startMs: Long? = null) {
         val book = book ?: return
         val installment = book.installments.getOrNull(episode) ?: return
-        _state.update { it.copy(episode = episode, loading = true, error = null, streams = emptyList()) }
+        _state.update { it.copy(episode = episode, loading = true, error = null, streams = emptyList(), offline = null) }
         viewModelScope.launch {
+            @Suppress("NAME_SHADOWING")
+            val startMs = startMs ?: startOf(episode)
+            (repo.episodeDownloads as? VideoDownloader)?.offline(key, installment.key)?.let { offline ->
+                val uri = offline.item.localConfiguration?.uri?.toString().orEmpty()
+                _state.update {
+                    it.copy(loading = false, streams = listOf(Stream(uri, "Downloaded · ${offline.label}")), subtitles = emptyList(), chosen = 0, startMs = startMs, picking = false, offline = offline)
+                }
+                repo.recordVisit(key, episode, installment.title, VisitMode.WATCH)
+                return@launch
+            }
             book.streams(installment)
                 .onSuccess { content ->
                     if (content.streams.isEmpty()) {
                         _state.update { it.copy(loading = false, error = "No video was found for this episode") }
                     } else {
-                        _state.update { it.copy(loading = false, streams = content.streams, subtitles = content.subtitles, chosen = 0, startMs = startMs) }
+                        val same = lastChoice?.let { last ->
+                            content.streams.indexOfFirst { it.label == last.label }.takeIf { it >= 0 }
+                                ?: last.quality?.let { q -> content.streams.indexOfFirst { it.quality == q } }?.takeIf { it >= 0 }
+                        }
+                        val pick = _state.value.ask && content.streams.size > 1 && same == null
+                        _state.update {
+                            it.copy(loading = false, streams = content.streams, subtitles = content.subtitles, chosen = same ?: 0, startMs = startMs, picking = pick)
+                        }
                         repo.recordVisit(key, episode, installment.title, VisitMode.WATCH)
                     }
                 }
@@ -149,7 +200,10 @@ class VideoPlayerViewModel(
         }
     }
 
-    fun choose(index: Int, positionMs: Long) = _state.update { it.copy(chosen = index, startMs = positionMs) }
+    fun choose(index: Int, positionMs: Long) {
+        lastChoice = _state.value.streams.getOrNull(index)
+        _state.update { it.copy(chosen = index, startMs = if (it.picking) it.startMs else positionMs, picking = false) }
+    }
 
     /** Where watching continues; the last seconds count as finished. */
     fun save(positionMs: Long, durationMs: Long) {
@@ -174,13 +228,16 @@ class VideoPlayerViewModel(
 
     private companion object {
         const val FINISHED_MS = 20_000L
+        /** Left this far into an episode (its ending), it plays from the start next time. */
+        const val STARTS_OVER = 0.9f
+        const val ASK = "askWhichVideo"
     }
 }
 
 /**
- * Plays a video file or a source's episode with Media3: tracks and speed in the player's
- * settings, swipes for brightness (left) and volume (right), picture-in-picture, the next
- * episode after this one, and "Open in another player".
+ * Plays a video file or a source's episode with Media3 under Sylph's own controls
+ * ([VideoPlayerUi]): the source's dubs in files of their own play along, the next episode
+ * follows, and "Open in another player" hands it on.
  */
 @Composable
 fun VideoPlayerScreen(
@@ -191,16 +248,19 @@ fun VideoPlayerScreen(
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
-    val vm: VideoPlayerViewModel = viewModel(key = "video:$bookKey#$episode") { VideoPlayerViewModel(repo, bookKey, episode) }
+    val vm: VideoPlayerViewModel = viewModel(key = "video:$bookKey#$episode") {
+        VideoPlayerViewModel(repo, bookKey, episode, context.getSharedPreferences("video_player", android.content.Context.MODE_PRIVATE))
+    }
     val state by vm.state.collectAsStateWithLifecycle()
+    val settings = remember(context) { PlayerSettings(context.getSharedPreferences("video_player", android.content.Context.MODE_PRIVATE)) }
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
-    var menu by remember { mutableStateOf(false) }
     var playError by remember { mutableStateOf<String?>(null) }
 
     // Landscape and full screen while watching.
     DisposableEffect(activity) {
         val window = activity?.window
-        val before = activity?.requestedOrientation
+        // Entered again before leaving (a screen transition), this would be our own landscape: never go back to that.
+        val before = activity?.requestedOrientation?.takeUnless { it == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE }
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val insets = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
@@ -217,23 +277,47 @@ fun VideoPlayerScreen(
     }
 
     // The player, made again for each stream (headers differ between sources' hosters).
-    val stream = state.streams.getOrNull(state.chosen)
-    DisposableEffect(stream, state.subtitles) {
+    val stream = state.streams.getOrNull(state.chosen)?.takeUnless { state.picking }
+    DisposableEffect(stream, state.subtitles, state.offline) {
         if (stream == null) return@DisposableEffect onDispose { }
         playError = null
+        val offline = state.offline
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(stream.headers)
         stream.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { http.setUserAgent(it.value) }
+        val dataSource = offline?.dataSource ?: DefaultDataSource.Factory(context, http)
+        val plain = DefaultMediaSourceFactory(dataSource)
+        // Styled (ASS) subtitles in the file are drawn by libass, as mpv does: signs, karaoke and
+        // drawings in their places, instead of ExoPlayer printing their codes as text.
+        val factory = plain.withFfmpegSubtitles(dataSource)
         val exo = ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+            // A decoder the phone has trouble with gives way to another (a software one) instead of failing.
+            .setRenderersFactory(
+                // The phone's decoders first; FFmpeg for audio it can't decode (E-AC-3, DTS, TrueHD), as mpv does in Aniyomi.
+                NextRenderersFactory(context)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    .setEnableDecoderFallback(true),
+            )
+            .setMediaSourceFactory(factory)
             .setHandleAudioBecomingNoisy(true)
             .build()
         exo.setAudioAttributes(androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
-        exo.setMediaItem(mediaItem(stream, state.subtitles, state.title), state.startMs)
+        if (offline != null) {
+            exo.setMediaItem(offline.item, state.startMs)
+        } else {
+            val main = factory.createMediaSource(mediaItem(stream, stream.subtitles.ifEmpty { state.subtitles }, state.title))
+            // Dubs in files of their own play along with the video; the Audio button chooses between them.
+            val dubs = stream.audio.map { a ->
+                plain.createMediaSource(
+                    MediaItem.Builder().setUri(a.url).apply { if (a.url.substringBefore('?').endsWith(".m3u8", true)) setMimeType(MimeTypes.APPLICATION_M3U8) }.build(),
+                )
+            }
+            exo.setMediaSource(if (dubs.isEmpty()) main else MergingMediaSource(true, true, main, *dubs.toTypedArray()), state.startMs)
+        }
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
                     vm.save(exo.duration, exo.duration)
-                    if (state.episode < state.episodes.lastIndex) vm.load(state.episode + 1)
+                    if (settings.autoNext && state.episode < state.episodes.lastIndex) vm.load(state.episode + 1)
                 }
             }
 
@@ -253,6 +337,30 @@ fun VideoPlayerScreen(
             exo.release()
             if (player === exo) player = null
         }
+    }
+
+    // Android's media controls (quick settings, the lock screen, a watch) show the episode
+    // while it plays, as for music.
+    val episodeName = state.episodes.getOrNull(state.episode)?.title
+    DisposableEffect(player, state.title, episodeName, state.cover) {
+        val p = player ?: return@DisposableEffect onDispose { }
+        val link = VideoSessionService.attach(context, p, state.title, episodeName, state.cover)
+        onDispose { link.close() }
+    }
+
+    // Chapters the file itself carries (MKV), when the source sent none: mpv shows these in Aniyomi.
+    var fileChapters by remember(stream, state.offline) { mutableStateOf<List<VideoChapter>>(emptyList()) }
+    LaunchedEffect(stream, state.offline) {
+        if (stream == null || stream.chapters.isNotEmpty()) return@LaunchedEffect
+        val offline = state.offline
+        val factory = offline?.dataSource ?: DefaultDataSource.Factory(
+            context,
+            DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(stream.headers).apply {
+                stream.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.let { setUserAgent(it.value) }
+            },
+        )
+        val uri = offline?.item?.localConfiguration?.uri?.toString() ?: stream.url
+        fileChapters = withContext(Dispatchers.IO) { MatroskaChapters.read(factory, uri) }
     }
 
     // Where it is, every few seconds.
@@ -277,93 +385,54 @@ fun VideoPlayerScreen(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         when {
             state.error != null -> Problem(state.error!!, onBack)
-            state.loading || stream == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+            // Until it plays: the player's own top bar, and its Video panel finding (or offering) the videos.
+            state.picking || state.loading || stream == null || player == null -> PlayerLoading(
+                title = state.title,
+                episodeTitle = state.episodes.getOrNull(state.episode)?.title?.takeIf { state.episodes.size > 1 },
+                streams = state.streams.takeIf { state.picking },
+                finding = state.loading,
+                onChoose = { vm.choose(it, 0) },
+                onBack = onBack,
+            )
             else -> {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            setShowSubtitleButton(true)
-                            setShowNextButton(false)
-                            setShowPreviousButton(false)
-                            keepScreenOn = true
-                            setOnTouchListener(swipeControls(ctx, this))
-                        }
-                    },
-                    update = { it.player = player },
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Row(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        // A shade behind the title and buttons, so white icons show on bright pictures.
-                        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)))
-                        .statusBarsPadding()
-                        .padding(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onBack) { Icon(SylphIcons.ArrowBack, contentDescription = "Back", tint = Color.White) }
-                    Column(Modifier.weight(1f)) {
-                        Text(state.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                        if (state.episodes.size > 1) {
-                            Text(
-                                state.episodes.getOrNull(state.episode)?.title.orEmpty(),
-                                color = Color.White.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-                    if (state.episode < state.episodes.lastIndex) {
-                        IconButton(onClick = { vm.load(state.episode + 1) }) { Icon(SylphIcons.SkipNext, contentDescription = "Next episode", tint = Color.White) }
-                    }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More", tint = Color.White) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (state.streams.size > 1) {
-                                state.streams.forEachIndexed { i, s ->
-                                    DropdownMenuItem(
-                                        text = { Text(s.label) },
-                                        leadingIcon = { if (i == state.chosen) Icon(SylphIcons.Check, contentDescription = null) },
-                                        onClick = {
-                                            menu = false
-                                            vm.choose(i, player?.currentPosition ?: 0)
-                                        },
-                                    )
-                                }
+                val p = player
+                if (p != null) {
+                    VideoPlayerUi(
+                        player = p,
+                        settings = settings,
+                        title = state.title,
+                        episodeTitle = state.episodes.getOrNull(state.episode)?.title?.takeIf { state.episodes.size > 1 },
+                        chapters = stream.chapters.ifEmpty { fileChapters },
+                        streams = state.streams,
+                        chosen = state.chosen,
+                        externalAudio = if (state.offline == null) stream.audio else emptyList(),
+                        ask = state.ask,
+                        hasPrevious = state.episode > 0,
+                        hasNext = state.episode < state.episodes.lastIndex,
+                        onPrevious = { vm.load(state.episode - 1) },
+                        onNext = { vm.load(state.episode + 1) },
+                        onChooseStream = { vm.choose(it, p.currentPosition) },
+                        onAsk = vm::setAsk,
+                        onOpenElsewhere = {
+                            val position = p.currentPosition
+                            p.pause()
+                            try {
+                                external.launch(Intent.createChooser(externalIntent(stream, state.title, position), "Play with"))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, "No other video player is installed", Toast.LENGTH_SHORT).show()
                             }
-                            DropdownMenuItem(
-                                text = { Text("Open in another player") },
-                                leadingIcon = { Icon(SylphIcons.OpenInNew, contentDescription = null) },
-                                onClick = {
-                                    menu = false
-                                    val position = player?.currentPosition ?: 0
-                                    player?.pause()
-                                    try {
-                                        external.launch(Intent.createChooser(externalIntent(stream, state.title, position), "Play with"))
-                                    } catch (_: ActivityNotFoundException) {
-                                        Toast.makeText(context, "No other video player is installed", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
-                                DropdownMenuItem(
-                                    text = { Text("Picture-in-picture") },
-                                    onClick = {
-                                        menu = false
-                                        val size = player?.videoSize
-                                        val ratio = if (size != null && size.width > 0 && size.height > 0) {
-                                            Rational(size.width, size.height).coerceRatio()
-                                        } else {
-                                            Rational(16, 9)
-                                        }
-                                        runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) }
-                                    },
-                                )
+                        },
+                        onPictureInPicture = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                            {
+                                val size = p.videoSize
+                                val ratio = if (size.width > 0 && size.height > 0) Rational(size.width, size.height).coerceRatio() else Rational(16, 9)
+                                runCatching { activity.enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) }
                             }
-                        }
-                    }
+                        } else {
+                            null
+                        },
+                        onBack = onBack,
+                    )
                 }
                 playError?.let { message ->
                     Surface(
@@ -446,52 +515,6 @@ private fun externalIntent(stream: Stream, title: String, positionMs: Long): Int
         if (stream.headers.isNotEmpty()) putExtra("headers", stream.headers.flatMap { listOf(it.key, it.value) }.toTypedArray())
     }
 
-/** Vertical swipes: brightness on the left half, volume on the right; taps go to the player. */
-private fun swipeControls(context: Context, view: PlayerView): (android.view.View, MotionEvent) -> Boolean {
-    val activity = context.findActivity()
-    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    var swiping = false
-    var brightness = -1f
-    var volume = 0f
-    val detector = GestureDetector(
-        context,
-        object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent): Boolean {
-                swiping = false
-                brightness = activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0 } ?: 0.5f
-                volume = audio.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
-                return false
-            }
-
-            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
-                val start = e1 ?: return false
-                val travelled = start.y - e2.y
-                if (!swiping && (abs(travelled) < SWIPE_SLOP || abs(e2.x - start.x) > abs(travelled))) return false
-                swiping = true
-                val share = travelled / view.height.coerceAtLeast(1)
-                if (start.x < view.width / 2f) {
-                    val window = activity?.window ?: return true
-                    window.attributes = window.attributes.apply { screenBrightness = (brightness + share).coerceIn(0.01f, 1f) }
-                } else {
-                    val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, (volume + share * max).toInt().coerceIn(0, max), AudioManager.FLAG_SHOW_UI)
-                }
-                return true
-            }
-        },
-    )
-    return { _, event ->
-        detector.onTouchEvent(event)
-        if (swiping) {
-            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) swiping = false
-            true
-        } else {
-            // Taps go on to the player, which shows and hides its controls.
-            false
-        }
-    }
-}
-
 @Composable
 private fun Problem(message: String, onBack: () -> Unit) {
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -510,4 +533,3 @@ internal fun Context.findActivity(): Activity? {
 }
 
 private const val SAVE_EVERY_MS = 5_000L
-private const val SWIPE_SLOP = 40f

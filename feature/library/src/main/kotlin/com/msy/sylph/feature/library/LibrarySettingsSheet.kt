@@ -145,6 +145,7 @@ private fun DisplayTab(prefs: LibraryPrefs, onChange: ((LibraryPrefs) -> Library
     CheckRow("Unread chapters", prefs.showUnreadBadge) { v -> onChange { it.copy(showUnreadBadge = v) } }
     CheckRow("Local (EPUB files)", prefs.showLocalBadge) { v -> onChange { it.copy(showLocalBadge = v) } }
     CheckRow("Language", prefs.showLanguageBadge) { v -> onChange { it.copy(showLanguageBadge = v) } }
+    CheckRow("Source logo", prefs.showSourceBadge) { v -> onChange { it.copy(showSourceBadge = v) } }
     CheckRow("Continue button", prefs.showContinueButton) { v -> onChange { it.copy(showContinueButton = v) } }
     CheckRow("\"Continue reading\" card", prefs.showContinueCard) { v -> onChange { it.copy(showContinueCard = v) } }
     SheetTitle("Tabs")

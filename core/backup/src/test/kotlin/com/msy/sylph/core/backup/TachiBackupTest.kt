@@ -69,4 +69,34 @@ class TachiBackupTest {
         assertEquals(listOf(BackupAnime(5, "a")), backup.anime)
         assertTrue(backup.manga.isEmpty())
     }
+
+    @Test
+    fun writesAnimeWhereAniyomiReadsThem() {
+        // An episode 90 s into 1440 s: lastSecondSeen is field 6, totalSeconds field 16 (tag 0x80 0x01).
+        val episode = TachiBackupCodec.encode(TachiBackup(anime = listOf(BackupAnime(1, "/s", episodes = listOf(BackupEpisode("/e", "E", lastSecondSeen = 90_000, totalSeconds = 1_440_000))))))
+        val e = byteArrayOf(0x0a, 0x02, '/'.code.toByte(), 'e'.code.toByte(), 0x12, 0x01, 'E'.code.toByte())
+        val body = e + byteArrayOf(0x30) + varint(90_000) + byteArrayOf(0x80.toByte(), 0x01) + varint(1_440_000)
+        val start = episode.indexOf(body)
+        assertTrue("episode fields at Aniyomi's numbers", start >= 0)
+        // A season: parentId (502) and id (503) as varints.
+        val season = TachiBackupCodec.encode(TachiBackup(anime = listOf(BackupAnime(1, "", parentId = 7, id = 9))))
+        assertTrue(season.indexOf(byteArrayOf(0xb0.toByte(), 0x1f, 0x07, 0xb8.toByte(), 0x1f, 0x09)) >= 0)
+        val back = TachiBackupCodec.decode(episode).anime.single().episodes.single()
+        assertEquals(90_000L, back.lastSecondSeen)
+        assertEquals(1_440_000L, back.totalSeconds)
+    }
+
+    private fun varint(value: Long): ByteArray {
+        val out = mutableListOf<Byte>()
+        var v = value
+        while (v >= 0x80) {
+            out += ((v and 0x7f) or 0x80).toByte()
+            v = v ushr 7
+        }
+        out += v.toByte()
+        return out.toByteArray()
+    }
+
+    private fun ByteArray.indexOf(part: ByteArray): Int =
+        (0..size - part.size).firstOrNull { i -> part.indices.all { this[i + it] == part[it] } } ?: -1
 }

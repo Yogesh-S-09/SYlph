@@ -85,7 +85,7 @@ fun UpdateErrorsScreen(
                             Text(message, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
                             Badge { Text("${rows.size}") }
                             // A failed update: check the site in the WebView, then try these again.
-                            if (!message.startsWith("Extension not installed")) {
+                            if (!message.startsWith("Source not found")) {
                                 if (onWebView != null) {
                                     IconButton(onClick = { onWebView(rows.first().key) }) { Icon(SylphIcons.Public, contentDescription = "Open the site in WebView") }
                                 }

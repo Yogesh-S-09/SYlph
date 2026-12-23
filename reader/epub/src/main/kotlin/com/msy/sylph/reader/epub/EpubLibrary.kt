@@ -122,14 +122,21 @@ class EpubLibrary(context: Context) {
         )
 
         val tocTitles = HashMap<String, String>()
-        fun collect(links: List<Link>) {
+        // The headings each file sits under (Part › Volume), outermost first: a heading with
+        // entries under it groups them, its own page first.
+        val tocSections = HashMap<String, List<String>>()
+        fun collect(links: List<Link>, above: List<String>) {
             for (link in links) {
                 val key = link.url().removeFragment().toString()
-                link.title?.takeIf { it.isNotBlank() }?.let { tocTitles.putIfAbsent(key, it.trim()) }
-                collect(link.children)
+                val title = link.title?.trim()?.takeIf { it.isNotBlank() }
+                title?.let { tocTitles.putIfAbsent(key, it) }
+                val under = if (link.children.isNotEmpty() && title != null) above + title else above
+                tocSections.putIfAbsent(key, under)
+                collect(link.children, under)
             }
         }
-        collect(publication.tableOfContents)
+        collect(publication.tableOfContents, emptyList())
+        var sections = emptyList<String>()
 
         val links = LinkedHashMap<String, Link>()
         val installments = publication.readingOrder.mapIndexed { i, link ->
@@ -141,6 +148,8 @@ class EpubLibrary(context: Context) {
                 key = key,
                 title = tocTitles[key] ?: link.title ?: "Section ${i + 1}",
                 number = (i + 1).toFloat(),
+                // Files the contents leave out stay in the group before them.
+                sections = tocSections[key]?.also { sections = it } ?: sections,
             )
         }
         return EpubBook(entry, installments, publication, links)
