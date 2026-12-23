@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <b>v0.6.7 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
+  <b>v0.7.0 · preview</b> · Android 8.0+ · Kotlin · Jetpack Compose · Media3 · Readium · QuickJS
 </p>
 
 ---
@@ -90,6 +90,22 @@
   queue** shows them, and they keep going in the background.
 - **Migrate** a series to another comic source, keeping read chapters, categories and cover.
 
+### Anime from Aniyomi extensions
+- Add an **Aniyomi extension repository** you trust in *Browse › Extensions* (Anime). Like
+  Mihon's, the extensions stay **private** inside Sylph, and Anikku's extensions work too
+  (extension library 14 to 17).
+- Sylph carries **Aniyomi's own source API** (Apache-2.0), so the same screens as for comics
+  work: Sources with filters, Feed, global search, Migrate, series pages and Updates.
+- Episodes stream in Sylph's player, with the source's **hosters**, **qualities** (sub and
+  dub) and **subtitles**. With several videos Sylph **asks which to play** (or always plays the
+  preferred one: the player's menu). Episode **pictures and summaries** show when the extension
+  has them.
+- **Download episodes**: tap to download, pause or resume; long-press to choose the video,
+  its **quality, audio languages and subtitles**. Expired links are fetched again.
+- **Foldable lists**: seasons, runs of 100 and an EPUB's parts and volumes, as deep as you set.
+- Aniyomi and Anikku **`.tachibk` backups** restore their anime, also for extensions not
+  installed yet. Not yet: torrent sources.
+
 ### Web novels
 - **LNReader plugins**: add a plugin repository you trust in *Browse › Extensions* (Sylph
   ships none), then install, update or remove the sources you want.
@@ -149,10 +165,11 @@
 
 ## Install
 
-1. Download `Sylph-0.6.7.apk` from the [v0.6.7 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.6.7).
+1. Download `Sylph-0.7.0-arm64-v8a.apk` from the [v0.7.0 release](https://github.com/Yogesh-S-09/SYlph/releases/tag/v0.7.0)
+   (most phones; older 32-bit phones take `armeabi-v7a`, emulators `x86_64`).
 2. Open it on your phone and allow installing from that source when Android asks.
 
-Already on 0.1 to 0.5.0? Install 0.6.7 over it; your library and progress are kept.
+Already on an earlier version? Install 0.7.0 over it; your library and progress are kept.
 
 > From 0.3.0 Sylph is signed with its **permanent release key**. It keeps the certificate
 > the previews were signed with, so you don't need to uninstall anything (the earlier note
@@ -169,7 +186,7 @@ Requirements: Android Studio (2026.x or newer, bundled JDK) and Android SDK 37.
 ```bash
 git clone https://github.com/Yogesh-S-09/SYlph.git
 cd SYlph
-./gradlew assembleDebug        # → app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug        # → app/build/outputs/apk/debug/app-<abi>-debug.apk (one per phone type)
 ./gradlew testDebugUnitTest    # unit tests
 ```
 
@@ -240,7 +257,7 @@ More detail: [docs/architecture.md](docs/architecture.md).
       databases, `.tachibk` backups both ways and Paperback sources (0.6.1–0.6.2); TachiyomiSY's
       reader menu and settings, continuous long strip, library update notifications and errors,
       scanlator filter, chapter swipes (0.6.3–0.6.7)
-- [ ] **0.7** — Aniyomi anime extensions, Komga / Kavita comics, trackers
+- [ ] **0.7** — Aniyomi anime extensions (0.7.0), Komga / Kavita comics, trackers
 - [ ] **0.8** — Stremio add-ons, Jellyfin, SkyStream and CloudStream plugins
 - [ ] **0.9** — Windows companion: media keys, now-playing overlay, speech from the PC
 - [ ] **1.0** — chapters from the table of contents, images in books, TXT, accessibility
@@ -249,4 +266,10 @@ See [docs/development-roadmap.md](docs/development-roadmap.md).
 
 ## License
 
-[Apache License 2.0](LICENSE)
+Sylph's own code is under the [Apache License 2.0](LICENSE).
+
+The APKs also carry [NextLib](https://github.com/anilbeesetti/nextlib) (GNU GPL 3.0), FFmpeg's
+decoders for Media3: audio phones can't decode themselves (E-AC-3, AC-3, DTS, TrueHD) and
+styled subtitles (ASS, through libass). So the APKs as a whole are distributed under the
+[GNU GPL 3.0](https://www.gnu.org/licenses/gpl-3.0.html); their full source is this
+repository.

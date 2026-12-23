@@ -50,7 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 class ListenShortcutActivity : ComponentActivity() {
 
-    private data class Starting(val title: String, val cover: String?)
+    private data class Starting(val title: String, val cover: String?, val audiobook: Boolean = false)
 
     private val starting = mutableStateOf<Starting?>(null)
 
@@ -81,6 +81,11 @@ class ListenShortcutActivity : ComponentActivity() {
                 return@launch
             }
 
+            if (intent.getBooleanExtra(EXTRA_AUDIOBOOK, false)) {
+                playAudiobook(app, key, title)
+                return@launch
+            }
+
             val now = app.listening.state.value
             if (now.entry?.key == key && now.isActive) {
                 app.listening.togglePause()
@@ -106,8 +111,30 @@ class ListenShortcutActivity : ComponentActivity() {
         }
     }
 
+    /** An audiobook's own recording, in the background: pauses / resumes it if it's the one playing. */
+    private suspend fun playAudiobook(app: SylphApplication, key: String, title: String) {
+        val books = app.audiobooks
+        val now = books.state.value
+        if (now.key == key && !now.loading) {
+            books.toggle()
+            finish()
+            return
+        }
+        starting.value = Starting(title, app.library.coverPath(key), audiobook = true)
+        books.play(key)
+        val started = withTimeoutOrNull(START_TIMEOUT_MS) {
+            books.state.first { (it.key == key && it.playing) || it.error != null }
+        }
+        when {
+            started?.error != null -> finishWith(started.error!!)
+            started == null -> finishWith("The audiobook is taking too long to start. Try again from Sylph.")
+            else -> finish()
+        }
+    }
+
     private fun cancel() {
-        (application as SylphApplication).listening.stop()
+        val app = application as SylphApplication
+        if (starting.value?.audiobook == true) app.audiobooks.stop() else app.listening.stop()
         finish()
     }
 
@@ -131,7 +158,7 @@ class ListenShortcutActivity : ComponentActivity() {
             ) {
                 BookCover(s.cover, s.title, Modifier.width(40.dp).aspectRatio(2f / 3f), corner = 4.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Starting to read aloud…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(if (s.audiobook) "Starting the audiobook…" else "Starting to read aloud…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Text(s.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
@@ -142,6 +169,7 @@ class ListenShortcutActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_BOOK_KEY = "com.msy.sylph.extra.BOOK_KEY"
+        const val EXTRA_AUDIOBOOK = "com.msy.sylph.extra.AUDIOBOOK"
         private const val START_TIMEOUT_MS = 60_000L
     }
 }

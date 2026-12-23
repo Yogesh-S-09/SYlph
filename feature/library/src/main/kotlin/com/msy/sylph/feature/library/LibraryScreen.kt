@@ -645,7 +645,7 @@ private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit) {
             BookCover(book.coverPath, book.title, Modifier.width(56.dp).aspectRatio(2f / 3f), corner = 6.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "Continue reading",
+                    if (book.kind == com.msy.sylph.core.model.MediaKind.ANIME || book.kind == com.msy.sylph.core.model.MediaKind.VIDEO) "Continue watching" else "Continue reading",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
@@ -668,12 +668,14 @@ private fun ContinueCard(book: LibraryBook, onContinue: () -> Unit) {
     }
 }
 
-internal fun progressLabel(book: LibraryBook): String =
-    if (book.started) {
-        "Chapter ${book.progressChapter!! + 1} of ${book.chapterCount} · ${(book.bookFraction * 100).toInt()}%"
+internal fun progressLabel(book: LibraryBook): String {
+    val video = book.kind == com.msy.sylph.core.model.MediaKind.ANIME || book.kind == com.msy.sylph.core.model.MediaKind.VIDEO
+    return if (book.started) {
+        "${if (video) "Episode" else "Chapter"} ${book.progressChapter!! + 1} of ${book.chapterCount} · ${(book.bookFraction * 100).toInt()}%"
     } else {
-        "${book.chapterCount} chapters"
+        "${book.chapterCount} ${if (video) "episode" else "chapter"}${if (book.chapterCount == 1) "" else "s"}"
     }
+}
 
 /** Types the "Add files" picker offers (some apps label CBZ, M4B or MKV files octet-stream). */
 private val IMPORT_TYPES = arrayOf(

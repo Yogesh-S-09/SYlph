@@ -68,6 +68,10 @@ class LibraryRepository(
     private val local: LocalMedia? = null,
 ) {
     private val lock = Mutex()
+
+    /** Anime episodes downloaded for watching offline: the app's video downloader, made when first needed. */
+    var episodeDownloadsSource: (() -> EpisodeDownloads?)? = null
+    val episodeDownloads: EpisodeDownloads? get() = episodeDownloadsSource?.invoke()
     private val openBooks = object : LinkedHashMap<String, Book>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Book>): Boolean =
             (size > MAX_OPEN_BOOKS).also { if (it) eldest.value.close() }
@@ -262,6 +266,9 @@ class LibraryRepository(
     /** Whether [key] is a novel from an online source (not an EPUB). */
     fun isOnline(key: String) = WebKey.isWeb(key)
 
+    /** An anime from an online source (its episodes stream). */
+    fun isOnlineAnime(key: String): Boolean = isOnline(key) && web?.kindOf(key) == MediaKind.ANIME
+
     /** The library key a novel from [source] at [path] has (or would have). */
     fun onlineKey(source: String, path: String) = WebKey.of(source, path)
 
@@ -287,13 +294,22 @@ class LibraryRepository(
         for ((_, d) in dbs.all) for (key in d.books().staleBrowsed(before)) delete(key)
     }
 
+    private val _refreshed = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /** Series whose chapter list was just fetched without a problem (updates, pull to refresh). */
+    val refreshed: SharedFlow<String> = _refreshed
+
     /** Fetches an online novel's details and chapter list again; returns how many chapters are new. */
     suspend fun refreshOnline(key: String): Result<Int> = runCatching {
         val online = web ?: error("Online novels can't be updated here")
+        val before = online.stored(key)?.novel?.chapters.orEmpty()
         val (stored, added) = online.refresh(key)
+        // Known chapters keep their places ([WebLibrary.merge]); some sources change their addresses.
+        followMoves(key, before.indices.associateWith { it }, before, stored.novel.chapters)
         upsertOnline(key, stored, added, addToLibrary = false)
         recordUpdates(key, stored.novel.chapters, added)
         forget(key)
+        _refreshed.tryEmit(key)
         added
     }
 
@@ -304,7 +320,9 @@ class LibraryRepository(
      */
     suspend fun refreshOnlineFully(key: String): Result<Int> = runCatching {
         val online = web ?: error("Online novels can't be updated here")
+        val before = online.stored(key)?.novel?.chapters.orEmpty()
         val (stored, moves) = online.refreshAll(key)
+        followMoves(key, moves, before, stored.novel.chapters)
         val d = db(key)
         d.withTransaction {
             val progress = d.chapterProgress().all(key)
@@ -334,7 +352,19 @@ class LibraryRepository(
             d.updates().insert(fresh.map { i -> UpdateEntity(key, i, stored.novel.chapters[i].title, now) })
         }
         forget(key)
+        _refreshed.tryEmit(key)
         fresh.size.takeIf { moves.isNotEmpty() } ?: 0
+    }
+
+    /** Tells the episode downloads where episodes went whose address changed (old index → new index). */
+    private fun followMoves(key: String, moves: Map<Int, Int>, before: List<OnlineChapter>, after: List<OnlineChapter>) {
+        val downloads = episodeDownloads ?: return
+        val paths = moves.mapNotNull { (from, to) ->
+            val old = before.getOrNull(from)?.path ?: return@mapNotNull null
+            val new = after.getOrNull(to)?.path ?: return@mapNotNull null
+            (old to new).takeIf { old != new }
+        }.toMap()
+        if (paths.isNotEmpty()) runCatching { downloads.moved(key, paths) }
     }
 
     /** New chapters come after the known ones ([WebLibrary.merge]): the last [added] are new. */
@@ -1045,6 +1075,7 @@ class LibraryRepository(
             nextUnread = nextUnread,
             sourceId = source,
             sourceName = source?.let { web?.sourceName(book.key) ?: it },
+            sourceIcon = source?.let { web?.sourceIcon(book.key) },
             status = book.status?.let { s -> EntryStatus.entries.firstOrNull { it.name == s } } ?: EntryStatus.UNKNOWN,
             language = book.language,
             bookmarkCount = bookmarkCount,

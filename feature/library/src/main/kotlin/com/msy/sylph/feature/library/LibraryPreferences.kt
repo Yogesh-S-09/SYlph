@@ -30,6 +30,8 @@ data class LibraryPrefs(
     val showLocalBadge: Boolean = false,
     /** The book's language on its cover. */
     val showLanguageBadge: Boolean = true,
+    /** The logo of the source (extension) the book comes from, on its cover. */
+    val showSourceBadge: Boolean = false,
     /** "Continue" button on each started book's cover. */
     val showContinueButton: Boolean = true,
     /** The "Continue reading" card above the grid. */
@@ -64,6 +66,10 @@ data class LibraryPrefs(
     val chapterFilterDownloaded: TriState = TriState.OFF,
     /** Chapter list order: book order, or reversed. */
     val chapterSortDescending: Boolean = false,
+    /** What the chapter list is ordered by: the source's (book's) order, chapter number or upload date. */
+    val chapterOrder: ChapterOrder = ChapterOrder.SOURCE,
+    /** How many levels of foldable groups the chapter list has (seasons, parts, runs of 100); 0 = a flat list. */
+    val chapterGroupDepth: Int = GROUPS_ALL,
 )
 
 /** Tachiyomi-style filter box: off → only matching → only not matching → off. */
@@ -112,6 +118,7 @@ class LibraryPreferences(context: Context) {
             .putString("swipeRight", next.swipeRight.name)
             .putString("swipeLeft", next.swipeLeft.name)
             .putBoolean("showUnreadBadge", next.showUnreadBadge)
+            .putBoolean("showSourceBadge", next.showSourceBadge)
             .putBoolean("showDownloadBadge", next.showDownloadBadge)
             .putBoolean("showLocalBadge", next.showLocalBadge)
             .putBoolean("showLanguageBadge", next.showLanguageBadge)
@@ -132,11 +139,13 @@ class LibraryPreferences(context: Context) {
             .putBoolean("showTabCounts", next.showTabCounts)
             .putString("group", next.group.name)
             .putBoolean("showChapterNumbers", next.showChapterNumbers)
+            .putInt("chapterGroupDepth", next.chapterGroupDepth)
             .putBoolean("coverBackdrop", next.coverBackdrop)
             .putString("chapterFilterUnread", next.chapterFilterUnread.name)
             .putString("chapterFilterBookmarked", next.chapterFilterBookmarked.name)
             .putString("chapterFilterDownloaded", next.chapterFilterDownloaded.name)
             .putBoolean("chapterSortDescending", next.chapterSortDescending)
+            .putString("chapterOrder", next.chapterOrder.name)
             .apply()
     }
 
@@ -151,6 +160,7 @@ class LibraryPreferences(context: Context) {
             swipeRight = prefs.enum("swipeRight", d.swipeRight),
             swipeLeft = prefs.enum("swipeLeft", d.swipeLeft),
             showUnreadBadge = prefs.getBoolean("showUnreadBadge", d.showUnreadBadge),
+            showSourceBadge = prefs.getBoolean("showSourceBadge", d.showSourceBadge),
             showDownloadBadge = prefs.getBoolean("showDownloadBadge", d.showDownloadBadge),
             showLocalBadge = prefs.getBoolean("showLocalBadge", d.showLocalBadge),
             showLanguageBadge = prefs.getBoolean("showLanguageBadge", d.showLanguageBadge),
@@ -171,11 +181,13 @@ class LibraryPreferences(context: Context) {
             showTabCounts = prefs.getBoolean("showTabCounts", d.showTabCounts),
             group = prefs.enum("group", d.group),
             showChapterNumbers = prefs.getBoolean("showChapterNumbers", d.showChapterNumbers),
+            chapterGroupDepth = prefs.getInt("chapterGroupDepth", d.chapterGroupDepth).coerceIn(GROUPS_OFF, GROUPS_ALL),
             coverBackdrop = prefs.getBoolean("coverBackdrop", d.coverBackdrop),
             chapterFilterUnread = prefs.enum("chapterFilterUnread", d.chapterFilterUnread),
             chapterFilterBookmarked = prefs.enum("chapterFilterBookmarked", d.chapterFilterBookmarked),
             chapterFilterDownloaded = prefs.enum("chapterFilterDownloaded", d.chapterFilterDownloaded),
             chapterSortDescending = prefs.getBoolean("chapterSortDescending", d.chapterSortDescending),
+            chapterOrder = prefs.getString("chapterOrder", null)?.let { n -> ChapterOrder.entries.firstOrNull { it.name == n } } ?: d.chapterOrder,
         )
     }
 
@@ -189,4 +201,19 @@ enum class ChapterSwipeAction(val label: String) {
     READ("Mark read / unread"),
     BOOKMARK("Bookmark / remove bookmark"),
     DOWNLOAD("Download"),
+}
+
+/** What a book's chapter (episode) list is ordered by, as in Mihon's Sort tab. */
+enum class ChapterOrder(val label: String) {
+    SOURCE("Source order"),
+    NUMBER("By number"),
+    DATE("By upload date"),
+    ;
+
+    /** Which way it runs, in words: tapping the chosen order turns it around. */
+    fun direction(descending: Boolean): String = when (this) {
+        SOURCE -> if (descending) "↓ last to first" else "↑ first to last"
+        NUMBER -> if (descending) "↓ highest first" else "↑ lowest first"
+        DATE -> if (descending) "↓ newest first" else "↑ oldest first"
+    }
 }

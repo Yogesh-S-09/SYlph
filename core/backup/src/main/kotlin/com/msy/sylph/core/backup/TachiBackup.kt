@@ -32,6 +32,8 @@ data class TachiBackup(
     @ProtoNumber(501) val anime: List<BackupAnime> = emptyList(),
     @ProtoNumber(502) val animeCategories: List<BackupCategory> = emptyList(),
     @ProtoNumber(503) val animeSources: List<BackupSource> = emptyList(),
+    /** Aniyomi's anime extension repositories. */
+    @ProtoNumber(505) val animeExtensionRepos: List<BackupExtensionRepos> = emptyList(),
 )
 
 @Serializable
@@ -159,14 +161,62 @@ data class BooleanPreferenceValue(val value: Boolean) : PreferenceValue()
 @SerialName("eu.kanade.tachiyomi.data.backup.models.StringSetPreferenceValue")
 data class StringSetPreferenceValue(val value: Set<String>) : PreferenceValue()
 
-/** An Aniyomi/Anikku anime entry (only what Sylph reads until anime sources arrive). */
+/**
+ * An Aniyomi/Anikku anime entry. A season of a series is an entry of its own whose
+ * [parentId] is its series' [id].
+ */
 @Serializable
 data class BackupAnime(
     @ProtoNumber(1) val source: Long,
     @ProtoNumber(2) val url: String,
     @ProtoNumber(3) val title: String = "",
+    @ProtoNumber(4) val artist: String? = null,
+    @ProtoNumber(5) val author: String? = null,
+    @ProtoNumber(6) val description: String? = null,
+    @ProtoNumber(7) val genre: List<String> = emptyList(),
+    @ProtoNumber(8) val status: Int = 0,
+    @ProtoNumber(9) val thumbnailUrl: String? = null,
+    @ProtoNumber(13) val dateAdded: Long = 0,
+    @ProtoNumber(16) val episodes: List<BackupEpisode> = emptyList(),
+    /** The [BackupCategory.order] values of the entry's anime categories. */
+    @ProtoNumber(17) val categories: List<Long> = emptyList(),
     @ProtoNumber(100) val favorite: Boolean = true,
-)
+    @ProtoNumber(101) val episodeFlags: Int = 0,
+    @ProtoNumber(104) val history: List<BackupHistory> = emptyList(),
+    /** What the source keeps with the entry: a JSON object, as UTF-8. */
+    @ProtoNumber(112) val memo: ByteArray? = null,
+    @ProtoNumber(500) val backgroundUrl: String? = null,
+    @ProtoNumber(502) val parentId: Long? = null,
+    @ProtoNumber(503) val id: Long? = null,
+    @ProtoNumber(505) val seasonNumber: Double = -1.0,
+    @ProtoNumber(506) val seasonSourceOrder: Long = 0,
+) {
+    override fun equals(other: Any?) = other is BackupAnime && other.source == source && other.url == url
+    override fun hashCode() = 31 * source.hashCode() + url.hashCode()
+}
+
+/** An Aniyomi episode. Its times are milliseconds, whatever their names say. */
+@Serializable
+data class BackupEpisode(
+    @ProtoNumber(1) val url: String,
+    @ProtoNumber(2) val name: String,
+    @ProtoNumber(3) val scanlator: String? = null,
+    @ProtoNumber(4) val seen: Boolean = false,
+    @ProtoNumber(5) val bookmark: Boolean = false,
+    @ProtoNumber(6) val lastSecondSeen: Long = 0,
+    @ProtoNumber(16) val totalSeconds: Long = 0,
+    @ProtoNumber(7) val dateFetch: Long = 0,
+    @ProtoNumber(8) val dateUpload: Long = 0,
+    @ProtoNumber(9) val episodeNumber: Float = 0f,
+    @ProtoNumber(10) val sourceOrder: Long = 0,
+    @ProtoNumber(13) val memo: ByteArray? = null,
+    @ProtoNumber(501) val fillermark: Boolean = false,
+    @ProtoNumber(502) val summary: String? = null,
+    @ProtoNumber(503) val previewUrl: String? = null,
+) {
+    override fun equals(other: Any?) = other is BackupEpisode && other.url == url
+    override fun hashCode() = url.hashCode()
+}
 
 /** Mihon's reading modes, kept in the low three bits of [BackupManga.viewerFlags]. */
 object ViewerFlags {

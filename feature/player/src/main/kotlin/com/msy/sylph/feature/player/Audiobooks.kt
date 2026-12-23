@@ -2,6 +2,8 @@
 
 package com.msy.sylph.feature.player
 
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,7 +13,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionToken
 import androidx.media3.session.MediaSessionService
 import com.msy.sylph.core.data.LibraryRepository
 import com.msy.sylph.core.data.VisitMode
@@ -73,6 +77,24 @@ class Audiobooks(
     private var ticker: Job? = null
     private var sleep: Job? = null
     private var playingSince: Long? = null
+
+    /**
+     * A controller connected to [AudiobookService] while a book is loaded. Android shows a
+     * session's media controls (the notification, the media panel in quick settings, the lock
+     * screen) only once something has connected to it; starting the service alone isn't enough.
+     */
+    private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+
+    private fun connect() {
+        if (controller != null) return
+        val token = SessionToken(context, ComponentName(context, AudiobookService::class.java))
+        controller = MediaController.Builder(context, token).buildAsync()
+    }
+
+    private fun disconnect() {
+        controller?.let(MediaController::releaseFuture)
+        controller = null
+    }
 
     /** The player, made on first use (the service wraps it in a media session). */
     fun player(): ExoPlayer = exo ?: ExoPlayer.Builder(context)
@@ -166,7 +188,7 @@ class Audiobooks(
                 chapter = start,
                 speed = current.speed,
             )
-            context.startService(Intent(context, AudiobookService::class.java))
+            connect()
             val p = player()
             p.setMediaItems(items, start, at)
             p.setPlaybackSpeed(current.speed)
@@ -227,6 +249,7 @@ class Audiobooks(
         save()
         exo?.stop()
         exo?.clearMediaItems()
+        disconnect()
         ticker?.cancel()
         sleep?.cancel()
         _state.value = AudiobookState(speed = _state.value.speed)
@@ -280,7 +303,13 @@ class AudiobookService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val books = (application as AudiobookHost).audiobooks
-        session = MediaSession.Builder(this, books.player()).setId("audiobook").build()
+        val builder = MediaSession.Builder(this, books.player()).setId("audiobook")
+        // Tapping the media controls opens Sylph (where the audiobook's mini player is).
+        packageManager.getLaunchIntentForPackage(packageName)?.let { launch ->
+            launch.flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
+            builder.setSessionActivity(PendingIntent.getActivity(this, 1, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
+        session = builder.build()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

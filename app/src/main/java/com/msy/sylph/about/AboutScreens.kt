@@ -166,6 +166,28 @@ private data class ChangelogEntry(val version: String, val changes: List<String>
 
 private val Changelog = listOf(
     ChangelogEntry(
+        "0.7.0",
+        listOf(
+            "Anime from Aniyomi extensions: add an Aniyomi repository in Browse › Extensions (Anime); Sources, Feed, search, Migrate and Updates work as for comics",
+            "Episodes stream in Sylph's player; with several videos it asks which to play (the player's menu turns that off). Episode pictures and summaries show when the extension has them",
+            "A new video player: subtitles, audio, video and speed buttons; separate dub files; hold for 2×; Sylph's own brightness and volume bars; +85 s skip; chapters on the seek bar with Skip opening; Fit, Crop, Stretch, 100 % and pinch zoom; lock and rotate",
+            "FFmpeg in the player: E-AC-3, AC-3, DTS and TrueHD audio play, ASS subtitles are drawn by libass, and an MKV's own chapters show",
+            "One APK per kind of phone (most take arm64-v8a); the APKs are now GPL-3.0 as a whole",
+            "Episode lists sort by upload date or number too; a swipe marks read or unread only past 40 %",
+            "Player: Custom picture size with a zoom slider, the resolution in the title, and watched episodes play from the start",
+            "Source logos on library covers (Display › Source logo); runs of 100 count from the first episode",
+            "Audiobooks and videos show in Android's media controls; audiobooks can have a home-screen listening shortcut",
+            "A folded group of chapters that are all read is faded",
+            "Refreshing keeps what you watched when a source changes its episodes' addresses (matched by number, then title)",
+            "Download episodes: tap to download, pause or resume; long-press to choose the video, quality, audio and subtitles. Expired links are fetched again",
+            "Foldable lists: seasons, runs of 100 and an EPUB's parts and volumes fold; set how deep in the list's Display sheet",
+            "Aniyomi and Anikku backups restore their anime, also when the extension is missing (Library update errors: Source not found); exports carry the Anime library",
+            "WebView uses the extension's own user agent, so checks passed there count (NetMirror)",
+            "Updates: read chapters fade, and a series' other new chapters fold under it behind a +N button",
+            "Library update errors: a series leaves the list as soon as it refreshes, by Retry or by pulling down its page",
+        ),
+    ),
+    ChangelogEntry(
         "0.6.7",
         listOf(
             "Swipe chapters, as in TachiyomiSY: right to bookmark, left to mark read or unread (More › Settings › Chapter swipe)",
@@ -353,6 +375,18 @@ private val Licenses = listOf(
     License("Day.js (for sources)", "iamkun", "MIT License", SOURCE_NOTICES),
     License("core-js (for sources)", "Denis Pushkarev", "MIT License", SOURCE_NOTICES),
     License("noble-ciphers (for sources)", "Paul Miller", "MIT License", SOURCE_NOTICES),
+    License(
+        "NextLib Media3 extensions, with FFmpeg (the video player's audio and subtitle decoders)",
+        "Anil Kumar Beesetti; the FFmpeg developers",
+        "GNU General Public License 3.0",
+        "https://github.com/anilbeesetti/nextlib/blob/main/LICENSE",
+    ),
+    License(
+        "libass, FreeType, HarfBuzz, FriBidi, fontconfig, Expat, libunibreak (drawing styled subtitles)",
+        "Their authors",
+        "ISC, FreeType, MIT, LGPL 2.1 and zlib licenses",
+        "https://github.com/libass/libass/blob/master/COPYING",
+    ),
     License("Material Symbols (icons)", "Google", "Apache License 2.0", APACHE),
     License("Noto Serif (font)", "Google", "SIL Open Font License 1.1", OFL),
     License("Source Sans Pro (font)", "Adobe", "SIL Open Font License 1.1", OFL),

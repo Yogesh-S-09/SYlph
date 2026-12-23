@@ -75,7 +75,11 @@ fun ComicRepositoriesScreen(ext: TachiyomiExtensions, onBack: () -> Unit) {
                 if (repositories.isEmpty()) {
                     item {
                         Text(
-                            "No repositories yet. Add the address of a Mihon extension repository you trust (it ends in index.min.json or repo.json), or of a Paperback 0.8 one (versioning.json).",
+                            if (ext.flavor == com.msy.sylph.source.tachiyomi.ExtensionFlavor.ANIYOMI) {
+                                "No repositories yet. Add the address of an Aniyomi extension repository you trust (it ends in index.min.json)."
+                            } else {
+                                "No repositories yet. Add the address of a Mihon extension repository you trust (it ends in index.min.json or repo.json), or of a Paperback 0.8 one (versioning.json)."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp),

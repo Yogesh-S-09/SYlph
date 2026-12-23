@@ -104,12 +104,36 @@ internal fun ChapterOptionsSheet(
                     )
                 }
                 1 -> {
-                    RadioRow("Book order (first to last)", !prefs.chapterSortDescending) { onChange { it.copy(chapterSortDescending = false) } }
-                    RadioRow("Reversed (last to first)", prefs.chapterSortDescending) { onChange { it.copy(chapterSortDescending = true) } }
+                    // Tapping the chosen order again turns it around, as in Mihon.
+                    ChapterOrder.entries.forEach { order ->
+                        val chosen = prefs.chapterOrder == order
+                        RadioRow(
+                            order.label + if (chosen) "  ·  " + order.direction(prefs.chapterSortDescending) else "",
+                            chosen,
+                        ) {
+                            onChange { if (chosen) it.copy(chapterSortDescending = !it.chapterSortDescending) else it.copy(chapterOrder = order) }
+                        }
+                    }
+                    Text(
+                        "Tap the chosen order again to reverse it. Seasons and parts stay together; " +
+                            "chapters without a number or date keep the source's order, after the others.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
                 else -> {
                     CheckRow("Show serial number", prefs.showChapterNumbers) { v -> onChange { it.copy(showChapterNumbers = v) } }
                     CheckRow("Cover as background", prefs.coverBackdrop) { v -> onChange { it.copy(coverBackdrop = v) } }
+                    Text(
+                        "Groups (seasons, parts, runs of 100)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                    )
+                    listOf(GROUPS_OFF to "Off: one list", 1 to "One level", 2 to "Two levels", GROUPS_ALL to "All levels").forEach { (depth, label) ->
+                        RadioRow(label, prefs.chapterGroupDepth == depth) { onChange { it.copy(chapterGroupDepth = depth) } }
+                    }
                 }
             }
         }

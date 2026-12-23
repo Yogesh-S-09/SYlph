@@ -14,6 +14,10 @@
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <!-- Sylph has three media services (read-aloud, audiobooks, videos): this one
+                     takes a headset's button when the app isn't running, so the receiver
+                     below finds exactly one. -->
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
 

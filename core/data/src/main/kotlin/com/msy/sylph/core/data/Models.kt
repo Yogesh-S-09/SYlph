@@ -32,6 +32,8 @@ data class LibraryBook(
     val sourceId: String? = null,
     /** That source's name (its id when it isn't installed); null for an EPUB file. */
     val sourceName: String? = null,
+    /** That source's logo, when it is installed and has one. */
+    val sourceIcon: String? = null,
     val status: EntryStatus = EntryStatus.UNKNOWN,
     /** Language code, e.g. "en", when known. */
     val language: String? = null,

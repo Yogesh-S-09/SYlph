@@ -98,7 +98,7 @@ internal fun ComicFeedTab(
     onOpen: (sourceId: Long, url: String, title: String, cover: String?) -> Unit,
     onAdd: () -> Unit,
 ) {
-    val vm = viewModel(key = "comic-feed") { ComicFeedViewModel(extensions, novels) }
+    val vm = viewModel(key = "comic-feed:${novels.prefix}") { ComicFeedViewModel(extensions, novels) }
     val feed by prefs.feed.collectAsStateWithLifecycle()
     val rows by vm.rows.collectAsStateWithLifecycle()
     val installed by extensions.installed.collectAsStateWithLifecycle()
@@ -144,7 +144,7 @@ internal fun ComicFeedTab(
                     else -> CoverRow(
                         row.items,
                         row.headers,
-                        inLibrary = { WebKeyOf(entry.sourceId, it.url) in libraryKeys },
+                        inLibrary = { novels.webKey(entry.sourceId, it.url) in libraryKeys },
                         onOpen = { m -> onOpen(entry.sourceId, m.url, runCatching { m.title }.getOrDefault(""), m.thumbnail_url) },
                     )
                 }
@@ -163,7 +163,7 @@ internal fun AddFeedDialog(sources: List<CatalogueSource>, onAdd: (FeedEntry) ->
         title = { Text("Add to the feed") },
         text = {
             Column {
-                if (sources.isEmpty()) Text("Install Mihon extensions first, in Browse › Extensions.")
+                if (sources.isEmpty()) Text("Install extensions first, in Browse › Extensions.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = latest, onClick = { latest = true }, label = { Text("Latest") }, enabled = chosen?.supportsLatest != false)
                     FilterChip(selected = !latest, onClick = { latest = false }, label = { Text("Popular") })

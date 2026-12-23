@@ -193,20 +193,28 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
     flow.tachi?.let { (uri, preview) ->
         AlertDialog(
             onDismissRequest = { flow.tachi = null },
-            title = { Text("Restore into Comics?") },
+            title = {
+                Text(
+                    when {
+                        preview.anime > 0 && preview.series + preview.local > 0 -> "Restore into Comics and Anime?"
+                        preview.anime > 0 -> "Restore into Anime?"
+                        else -> "Restore into Comics?"
+                    },
+                )
+            },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         listOfNotNull(
-                            "${preview.series} series",
+                            "${preview.series} series".takeIf { preview.series > 0 || preview.anime == 0 },
+                            preview.anime.takeIf { it > 0 }?.let { "$it anime" },
                             preview.categories.takeIf { it > 0 }?.let { "$it categor${if (it == 1) "y" else "ies"}" },
                             preview.repositories.takeIf { it > 0 }?.let { "$it extension repositor${if (it == 1) "y" else "ies"}" },
                         ).joinToString(", "),
                     )
                     if (preview.local > 0) Text("${preview.local} local series stay behind: their files are in the other app.", style = MaterialTheme.typography.bodySmall)
-                    if (preview.anime > 0) Text("${preview.anime} anime wait for anime sources (Sylph 0.7).", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "A Mihon, TachiyomiSY, Aniyomi or Anikku backup: its series, chapters read, history, categories, repositories and extension settings join the Comics library; what is already there stays.",
+                        "A Mihon, TachiyomiSY, Aniyomi or Anikku backup: its series, chapters read, history, categories, repositories and extension settings join the Comics library, and its anime (episodes watched, seasons) the Anime library; what is already there stays. Series whose extension isn't installed come too: Library update errors lists them.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -216,7 +224,7 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
                 TextButton(onClick = {
                     flow.tachi = null
                     scope.launch {
-                        flow.busy = "Restoring into Comics…"
+                        flow.busy = "Restoring…"
                         val result = runCatching {
                             context.contentResolver.openInputStream(uri)?.use { app.comicBackups.restore(it) } ?: error("Cannot open the file")
                         }
@@ -239,14 +247,14 @@ private fun rememberRestore(app: SylphApplication): Pair<RestoreFlow, () -> Unit
             title = { Text("Restored") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${r.added} series added, ${r.merged} merged with the library.")
+                    if (r.added + r.merged > 0 || r.animeAdded + r.animeMerged == 0) Text("${r.added} series added, ${r.merged} merged with the library.")
+                    if (r.animeAdded + r.animeMerged > 0) Text("${r.animeAdded} anime added, ${r.animeMerged} merged with the Anime library.")
                     if (r.repositories > 0) Text("${r.repositories} extension repositor${if (r.repositories == 1) "y" else "ies"} added.")
                     if (r.missingSources.isNotEmpty()) {
                         val n = r.missingSources.size
                         Text("$n source${if (n == 1) " isn't" else "s aren't"} installed. More › Library update errors lists their series.")
                     }
                     if (r.skippedLocal > 0) Text("${r.skippedLocal} local series skipped: their files are in the other app.", style = MaterialTheme.typography.bodySmall)
-                    if (r.skippedAnime > 0) Text("${r.skippedAnime} anime skipped until anime sources arrive.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = { TextButton(onClick = { flow.tachiResult = null }) { Text("OK") } },
@@ -315,7 +323,7 @@ fun DataScreen(app: SylphApplication) {
             }
             busy = null
             val message = result.fold(
-                { r -> "Saved ${r.series} series" + if (r.skippedLocal > 0) " (${r.skippedLocal} local files left out)" else "" },
+                { r -> "Saved ${r.series} series" + (if (r.anime > 0) " and ${r.anime} anime" else "") + if (r.skippedLocal > 0) " (${r.skippedLocal} local files left out)" else "" },
                 { it.message ?: "Backup failed" },
             )
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
@@ -357,11 +365,11 @@ fun DataScreen(app: SylphApplication) {
             }
         }
         SettingRow(SylphIcons.Download, "Export a backup", "Choose the libraries and where to save the file") { librariesDialog = true }
-        SettingRow(SylphIcons.Download, "Export comics for Mihon / TachiyomiSY", "A .tachibk backup that Mihon, TachiyomiSY and Aniyomi restore") {
+        SettingRow(SylphIcons.Download, "Export comics and anime for Mihon / Aniyomi", "A .tachibk backup: Mihon and TachiyomiSY restore its comics, Aniyomi and Anikku its anime") {
             val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
             exportTachi.launch("sylph-comics_$stamp.tachibk")
         }
-        SettingRow(SylphIcons.Restore, "Restore a backup", "A Sylph backup, or a Mihon, TachiyomiSY, Aniyomi or Anikku one (into Comics)", onClick = startRestore)
+        SettingRow(SylphIcons.Restore, "Restore a backup", "A Sylph backup, or a Mihon, TachiyomiSY, Aniyomi or Anikku one (into Comics and Anime)", onClick = startRestore)
         SwitchRow(
             "Include book files",
             "Manual backups also hold the EPUBs: bigger, but complete without the storage folder",

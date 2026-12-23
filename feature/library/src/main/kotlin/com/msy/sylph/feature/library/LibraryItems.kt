@@ -95,7 +95,10 @@ internal fun LibraryGridItem(
                     Icon(SylphIcons.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp))
                 }
             } else {
-                LanguageBadge(book, prefs, Modifier.align(Alignment.TopEnd).padding(6.dp))
+                Row(Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LanguageBadge(book, prefs, Modifier)
+                    SourceBadge(book, prefs)
+                }
             }
             CountBadges(book, prefs, Modifier.align(Alignment.TopStart).padding(6.dp))
             if (book.started) {
@@ -179,6 +182,7 @@ internal fun LibraryListItem(
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             CountBadges(book, prefs, Modifier)
             if (!selected) LanguageBadge(book, prefs, Modifier)
+            if (!selected) SourceBadge(book, prefs)
         }
         if (prefs.showContinueButton && !selected) {
             IconButton(onClick = onContinue) { Icon(SylphIcons.Play, contentDescription = "Continue ${book.title}") }
@@ -211,6 +215,21 @@ private fun CountBadges(book: LibraryBook, prefs: LibraryPrefs, modifier: Modifi
     }
 }
 
+/** The source's logo, as Mihon's library can show it; nothing for local files or a missing extension. */
+@Composable
+private fun SourceBadge(book: LibraryBook, prefs: LibraryPrefs) {
+    if (!prefs.showSourceBadge) return
+    val icon = book.sourceIcon ?: return
+    coil3.compose.AsyncImage(
+        model = icon,
+        contentDescription = book.sourceName,
+        modifier = Modifier
+            .size(22.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+    )
+}
+
 @Composable
 private fun LanguageBadge(book: LibraryBook, prefs: LibraryPrefs, modifier: Modifier) {
     if (!prefs.showLanguageBadge) return
@@ -235,5 +254,7 @@ private fun Badge(text: String, color: Color, onColor: Color, description: Strin
 }
 
 /** "Ch 3 of 40" when started, else "40 chapters · new". */
-internal fun shortProgress(book: LibraryBook): String =
-    if (book.started) "Ch ${book.progressChapter!! + 1} of ${book.chapterCount}" else "${book.chapterCount} chapters · new"
+internal fun shortProgress(book: LibraryBook): String {
+    val video = book.kind == com.msy.sylph.core.model.MediaKind.ANIME || book.kind == com.msy.sylph.core.model.MediaKind.VIDEO
+    return if (book.started) "${if (video) "Ep" else "Ch"} ${book.progressChapter!! + 1} of ${book.chapterCount}" else "${book.chapterCount} ${if (video) "episode" else "chapter"}${if (book.chapterCount == 1) "" else "s"} · new"
+}

@@ -4,6 +4,12 @@ import com.msy.sylph.core.data.OnlineChapter
 import com.msy.sylph.core.data.OnlineNovel
 import com.msy.sylph.core.data.OnlineNovels
 import com.msy.sylph.core.model.EntryStatus
+import com.msy.sylph.core.model.InstallmentContent
+import com.msy.sylph.core.model.Stream
+import com.msy.sylph.core.model.SubtitleTrack
+import com.msy.sylph.source.tachiyomi.AnimeCatalogueAdapter
+import com.msy.sylph.source.tachiyomi.EpisodeChapter
+import com.msy.sylph.source.tachiyomi.ExtensionFlavor
 import com.msy.sylph.core.model.MediaKind
 import com.msy.sylph.core.model.Page
 import com.msy.sylph.source.tachiyomi.ScriptSource
@@ -28,9 +34,26 @@ import org.json.JSONObject
 /**
  * Mihon sources as the library sees online sources: a series' details and chapters (oldest
  * first), a chapter's pages, covers fetched the way the source needs. Library keys name them
- * `tachiyomi.<source id>`.
+ * `tachiyomi.<source id>`. Aniyomi's anime sources go through a second one, `aniyomi.<id>`:
+ * episodes are chapters, and [streams] finds what plays.
  */
 class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovels {
+    private val anime = extensions.flavor == ExtensionFlavor.ANIYOMI
+
+    /** What this one's library keys start with. */
+    val prefix: String = if (anime) ANIME_PREFIX else PREFIX
+
+    fun owns(source: String) = source.startsWith(prefix)
+
+    /** The library key of a source. */
+    fun keyOf(id: Long) = "$prefix$id"
+
+    /** A source's id from its library key; null if it isn't one of this one's. */
+    fun id(source: String): Long? = source.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()
+
+    /** The library key of a series. */
+    fun webKey(sourceId: Long, url: String) = com.msy.sylph.core.data.WebKey.of(keyOf(sourceId), url)
+
 
     /** What browsing showed of a series (its title and cover), for sources whose details lack them. */
     private val seen = ConcurrentHashMap<String, SManga>()
@@ -41,7 +64,7 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
 
     suspend fun catalogue(source: String): CatalogueSource {
         if (!extensions.loaded.value) extensions.loaded.first { it }
-        val id = idOf(source) ?: throw IOException("Not a Mihon source: $source")
+        val id = id(source) ?: throw IOException("Not ${extensions.flavor.article} source: $source")
         return extensions.source(id) ?: throw IOException("This source isn't installed. Install its extension in Browse › Extensions.")
     }
 
@@ -51,7 +74,7 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
      */
     suspend fun details(source: String, path: String, memo: String? = null): Pair<SManga, List<SChapter>> = withContext(Dispatchers.IO) {
         val s = catalogue(source)
-        val known = seen["${idOf(source)}|$path"]
+        val known = seen["${id(source)}|$path"]
         val manga = SManga.create().apply {
             url = path
             title = known?.let { runCatching { it.title }.getOrNull() } ?: ""
@@ -98,6 +121,9 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
                     number = c.chapter_number.takeIf { it >= 0 },
                     releaseTime = c.date_upload.takeIf { it > 0 }?.toString(),
                     memo = c.memo.takeIf { it.isNotEmpty() }?.toString(),
+                    section = (c as? EpisodeChapter)?.season,
+                    preview = (c as? EpisodeChapter)?.preview,
+                    summary = (c as? EpisodeChapter)?.summary,
                 )
             },
         )
@@ -133,7 +159,8 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
 
     override suspend fun cover(source: String, url: String): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
-            val s = catalogue(source)
+            // A series restored before its extension is installed still gets its cover, fetched plainly.
+            val s = runCatching { catalogue(source) }.getOrNull()
             if (s is ScriptSource) return@runCatching s.image(url)
             val request = (s as? HttpSource)?.let { GET(url, it.headers) } ?: Request.Builder().url(url).build()
             val client = (s as? HttpSource)?.client ?: extensions.network.client
@@ -141,7 +168,7 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
         }.getOrNull()
     }
 
-    override fun sourceName(source: String): String? = idOf(source)?.let { extensions.source(it)?.name }
+    override fun sourceName(source: String): String? = id(source)?.let { extensions.source(it)?.name }
 
     /** The source's site, for its WebView (Cloudflare checks, sign-ins). */
     fun siteUrl(id: Long): String? = when (val s = extensions.source(id)) {
@@ -151,9 +178,11 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
     }
 
     /** The source's extension logo. */
-    fun iconUrl(source: String): String? = idOf(source)?.let(extensions::iconUrlFor)
+    fun iconUrl(source: String): String? = id(source)?.let(extensions::iconUrlFor)
 
-    override fun sourceLanguage(source: String): String? = idOf(source)?.let { extensions.source(it)?.language }?.takeIf { it.isNotBlank() && it != "mul" && it != "und" }
+    override fun sourceIcon(source: String): String? = iconUrl(source)
+
+    override fun sourceLanguage(source: String): String? = id(source)?.let { extensions.source(it)?.language }?.takeIf { it.isNotBlank() && it != "mul" && it != "und" }
 
     override suspend fun webUrl(source: String, path: String, isNovel: Boolean): String? {
         val source0 = catalogue(source)
@@ -165,10 +194,37 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
         }.getOrNull()
     }
 
-    override fun kindOf(source: String): MediaKind = MediaKind.MANGA
+    override fun kindOf(source: String): MediaKind = if (anime) MediaKind.ANIME else MediaKind.MANGA
+
+    /** What plays for an episode: its source's videos, the preferred first, each with its subtitles. */
+    override suspend fun streams(source: String, path: String, memo: String?): InstallmentContent.Streams = withContext(Dispatchers.IO) {
+        val s = catalogue(source) as? AnimeCatalogueAdapter ?: throw IOException("This source has no videos")
+        val videos = s.videos(path, jsonObject(memo))
+        InstallmentContent.Streams(
+            videos.map { v ->
+                Stream(
+                    url = v.url,
+                    label = v.title,
+                    quality = v.resolution,
+                    mimeType = when {
+                        "m3u8" in v.url.lowercase() -> "application/x-mpegURL"
+                        ".mpd" in v.url.lowercase() -> "application/dash+xml"
+                        else -> null
+                    },
+                    headers = v.headers,
+                    subtitles = v.subtitles.map { (url, lang) -> SubtitleTrack(url, lang, lang) },
+                    audio = v.audio.map { (url, lang) -> com.msy.sylph.core.model.AudioTrack(url, lang, lang) },
+                    chapters = v.chapters,
+                )
+            },
+        )
+    }
 
     companion object {
         const val PREFIX = "tachiyomi."
+
+        /** Aniyomi's anime sources' library keys. */
+        const val ANIME_PREFIX = "aniyomi."
 
         /** A kept memo as the JSON object extensions use; null if there is none (or it is broken). */
         internal fun jsonObject(memo: String?): JsonObject? =
@@ -189,17 +245,23 @@ class TachiyomiNovels(private val extensions: TachiyomiExtensions) : OnlineNovel
     }
 }
 
-/** LNReader novels and Mihon comics behind one interface, by the source's name. */
-class OnlineSources(private val lnreader: OnlineNovels, private val tachiyomi: OnlineNovels) : OnlineNovels {
-    private fun of(source: String) = if (source.startsWith(TachiyomiNovels.PREFIX)) tachiyomi else lnreader
+/** LNReader novels, Mihon comics and Aniyomi anime behind one interface, by the source's name. */
+class OnlineSources(private val lnreader: OnlineNovels, private val tachiyomi: OnlineNovels, private val aniyomi: OnlineNovels? = null) : OnlineNovels {
+    private fun of(source: String) = when {
+        source.startsWith(TachiyomiNovels.PREFIX) -> tachiyomi
+        aniyomi != null && source.startsWith(TachiyomiNovels.ANIME_PREFIX) -> aniyomi
+        else -> lnreader
+    }
 
     override suspend fun novel(source: String, path: String, memo: String?) = of(source).novel(source, path, memo)
     override suspend fun chapter(source: String, path: String) = of(source).chapter(source, path)
     override suspend fun cover(source: String, url: String) = of(source).cover(source, url)
     override fun sourceName(source: String) = of(source).sourceName(source)
     override fun sourceLanguage(source: String) = of(source).sourceLanguage(source)
+    override fun sourceIcon(source: String) = of(source).sourceIcon(source)
     override suspend fun webUrl(source: String, path: String, isNovel: Boolean) = of(source).webUrl(source, path, isNovel)
     override fun kindOf(source: String) = of(source).kindOf(source)
     override suspend fun pages(source: String, path: String, memo: String?) = of(source).pages(source, path, memo)
     override suspend fun pageImage(source: String, page: Page) = of(source).pageImage(source, page)
+    override suspend fun streams(source: String, path: String, memo: String?) = of(source).streams(source, path, memo)
 }

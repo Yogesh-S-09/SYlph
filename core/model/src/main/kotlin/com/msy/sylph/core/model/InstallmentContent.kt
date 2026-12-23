@@ -60,7 +60,29 @@ data class Stream(
     val headers: Map<String, String> = emptyMap(),
     val startMs: Long? = null,
     val endMs: Long? = null,
+    /** Subtitles that go with this stream only (a source's video); the content's apply otherwise. */
+    val subtitles: List<SubtitleTrack> = emptyList(),
+    /** Audio in files of its own (a source's dubs), played along with the video. */
+    val audio: List<AudioTrack> = emptyList(),
+    /** Parts of the video (opening, ending, recap…) as its source marks them. */
+    val chapters: List<VideoChapter> = emptyList(),
 )
+
+data class AudioTrack(
+    val url: String,
+    val language: String,
+    val label: String = language,
+)
+
+/** A part of a video from [startMs] (to [endMs], when known). */
+data class VideoChapter(
+    val startMs: Long,
+    val endMs: Long?,
+    val title: String,
+    val kind: Kind = Kind.OTHER,
+) {
+    enum class Kind { OPENING, ENDING, RECAP, OTHER }
+}
 
 data class SubtitleTrack(
     val url: String,

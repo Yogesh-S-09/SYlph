@@ -38,4 +38,28 @@ class WebLibraryTest {
         // Nothing known yet: the source's order.
         assertEquals(fresh, WebLibrary.merge(emptyList(), fresh))
     }
+
+    @Test
+    fun episodesWhoseAddressChangesKeepTheirPlace() {
+        // A source that puts a fresh token in every episode's address.
+        fun ep(n: Int, token: String, title: String = "Episode $n", section: String? = null) =
+            OnlineChapter("t=$token&ep=$n", title, number = n.toFloat(), section = section)
+        val old = listOf(ep(1, "a"), ep(2, "a"), ep(3, "a"))
+        val fresh = listOf(ep(1, "b"), ep(2, "b"), ep(3, "b"), ep(4, "b"))
+        assertEquals(mapOf(0 to 0, 1 to 1, 2 to 2), WebLibrary.match(old, fresh))
+        // An update replaces them in place (new addresses) and adds only the new episode.
+        assertEquals(listOf("t=b&ep=1", "t=b&ep=2", "t=b&ep=3", "t=b&ep=4"), WebLibrary.merge(old, fresh).map { it.path })
+
+        // The same number in two seasons: told apart by the season.
+        val seasons = listOf(ep(1, "a", section = "Season 1"), ep(1, "a", section = "Season 2"))
+        val seasonsNow = listOf(ep(1, "b", section = "Season 2"), ep(1, "b", section = "Season 1"))
+        assertEquals(mapOf(0 to 1, 1 to 0), WebLibrary.match(seasons, seasonsNow))
+
+        // No numbers: by title; a title two episodes share is not trusted.
+        fun t(path: String, title: String) = OnlineChapter(path, title)
+        assertEquals(
+            mapOf(0 to 1),
+            WebLibrary.match(listOf(t("x1", "Pilot"), t("x2", "Special"), t("x3", "Special")), listOf(t("y0", "Special"), t("y1", "Pilot"), t("y2", "Special"))),
+        )
+    }
 }

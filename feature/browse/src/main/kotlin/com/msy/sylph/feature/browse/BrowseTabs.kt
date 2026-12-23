@@ -78,8 +78,9 @@ fun BrowseScreen(
 ) {
     val store = browse.catalogues
     val scope = rememberCoroutineScope()
-    // Comics get TachiyomiSY's Feed tab.
-    val pages = if (shelf == Shelf.COMICS) BrowsePage.entries else BrowsePage.entries - BrowsePage.FEED
+    // Comics and anime get TachiyomiSY's Feed tab; their sources are Mihon's and Aniyomi's extensions.
+    val extensionShelf = shelf != Shelf.NOVELS
+    val pages = if (extensionShelf) BrowsePage.entries else BrowsePage.entries - BrowsePage.FEED
     var chosen by rememberSaveable { mutableStateOf(BrowsePage.SOURCES) }
     val page = if (chosen in pages) chosen else BrowsePage.SOURCES
     var editing by remember { mutableStateOf<Catalogue?>(null) }
@@ -95,9 +96,8 @@ fun BrowseScreen(
     val comicRepos by (comics?.repositories ?: kotlinx.coroutines.flow.MutableStateFlow(emptyList())).collectAsStateWithLifecycle()
     val libraryKeys by web.libraryKeys.collectAsStateWithLifecycle(emptySet())
     val updates = when (shelf) {
-        Shelf.COMICS -> remember(comicInstalled, comicRepos) { comicInstalled.count { comics?.updateFor(it) != null } }
+        Shelf.COMICS, Shelf.ANIME -> remember(comicInstalled, comicRepos) { comicInstalled.count { comics?.updateFor(it) != null } }
         Shelf.NOVELS -> remember(sources, repositories) { sources.count { web.extensions.updateFor(it) != null } }
-        Shelf.ANIME -> 0
     }
     val byCount by prefs.migrateByCount.collectAsStateWithLifecycle()
     val addNew = { editing = Catalogue(id = store.newId(), title = "", url = "") }
@@ -105,7 +105,7 @@ fun BrowseScreen(
         if (!refreshing) {
             refreshing = true
             scope.launch {
-                if (shelf == Shelf.COMICS) comics?.refreshRepositories() else web.extensions.refreshRepositories()
+                if (extensionShelf) comics?.refreshRepositories() else web.extensions.refreshRepositories()
                 refreshing = false
             }
         }
@@ -125,20 +125,21 @@ fun BrowseScreen(
                             }
                             IconButton(onClick = addNew) { Icon(SylphIcons.Add, contentDescription = "Add catalogue") }
                         }
-                        Shelf.COMICS -> if (comicInstalled.any { it.sources.isNotEmpty() }) {
-                            IconButton(onClick = onComicSearch) { Icon(SylphIcons.Search, contentDescription = "Search all comic sources") }
+                        Shelf.COMICS, Shelf.ANIME -> if (comicInstalled.any { it.sources.isNotEmpty() }) {
+                            IconButton(onClick = onComicSearch) {
+                                Icon(SylphIcons.Search, contentDescription = if (shelf == Shelf.ANIME) "Search all anime sources" else "Search all comic sources")
+                            }
                         }
-                        Shelf.ANIME -> Unit
                     }
                     BrowsePage.FEED -> IconButton(onClick = { addingFeed = true }) { Icon(SylphIcons.Add, contentDescription = "Add a source to the feed") }
                     BrowsePage.EXTENSIONS -> {
                         if (refreshing) {
                             CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-                        } else if (if (shelf == Shelf.COMICS) comicRepos.isNotEmpty() else repositories.isNotEmpty()) {
+                        } else if (if (extensionShelf) comicRepos.isNotEmpty() else repositories.isNotEmpty()) {
                             IconButton(onClick = refresh) { Icon(SylphIcons.Refresh, contentDescription = "Check the repositories again") }
                         }
                         // As Mihon: extension languages and repositories in the ⋮ menu.
-                        if (shelf == Shelf.COMICS && comics != null) {
+                        if (extensionShelf && comics != null) {
                             Box {
                                 IconButton(onClick = { extensionMenu = true }) { Icon(SylphIcons.MoreVert, contentDescription = "More") }
                                 DropdownMenu(expanded = extensionMenu, onDismissRequest = { extensionMenu = false }) {
@@ -176,13 +177,12 @@ fun BrowseScreen(
             }
         }
         when {
-            shelf == Shelf.ANIME && page != BrowsePage.MIGRATE -> NotYet()
             page == BrowsePage.MIGRATE -> MigrateTab(web, byCount, onMigrateSource, shelf)
-            shelf == Shelf.COMICS && comics != null -> when (page) {
+            extensionShelf && comics != null -> when (page) {
                 BrowsePage.SOURCES -> ComicSourcesTab(comics, prefs, onOpenComicSource, onExtensions = { chosen = BrowsePage.EXTENSIONS }, onSettings = onComicSettings)
                 BrowsePage.FEED -> ComicFeedTab(
                     comics,
-                    web.tachiyomi ?: return@Column,
+                    (if (shelf == Shelf.ANIME) web.aniyomi else web.tachiyomi) ?: return@Column,
                     prefs,
                     libraryKeys,
                     onOpenSource = onOpenComicSource,
@@ -424,7 +424,10 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
             Text(
-                if (shelf == Shelf.COMICS) {
+                if (shelf == Shelf.ANIME) {
+                    "Move series to another source and keep watched episodes, categories and history. " +
+                        "Pick a source, then a series, then where it continues."
+                } else if (shelf == Shelf.COMICS) {
                     "Move series to another source and keep read chapters, categories and history. " +
                         "Pick a source, then a series, then where it continues."
                 } else {
@@ -441,14 +444,15 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
         }
         items(groups, key = { it.sourceId ?: "" }) { g ->
             val plugin = installed.firstOrNull { it.id == g.sourceId }
-            // Comics' sources are Mihon extensions.
-            val comic = g.sourceId?.startsWith(TachiyomiNovels.PREFIX) == true
-            val missing = g.sourceId != null && if (comic) web.tachiyomi?.sourceName(g.sourceId) == null else plugin == null
+            // Comics' and anime's sources are Mihon's and Aniyomi's extensions.
+            val extensionSources = g.sourceId?.let(web::extensionSourcesOf)
+            val comic = extensionSources != null
+            val missing = g.sourceId != null && if (extensionSources != null) extensionSources.sourceName(g.sourceId) == null else plugin == null
             Row(
                 Modifier.fillMaxWidth().clickable { onMigrateSource(g.sourceId) }.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceIcon(if (comic) web.tachiyomi?.iconUrl(g.sourceId!!) else plugin?.iconUrl, g.name)
+                SourceIcon(if (extensionSources != null) extensionSources.iconUrl(g.sourceId.orEmpty()) else plugin?.iconUrl, g.name)
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
                     Text(g.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
@@ -460,19 +464,5 @@ private fun MigrateTab(web: WebNovels, byCount: Boolean, onMigrateSource: (Strin
                 Icon(SylphIcons.ChevronRight, contentDescription = null)
             }
         }
-    }
-}
-
-/** Anime sources aren't here yet. */
-@Composable
-private fun NotYet() {
-    Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Anime sources are coming", style = MaterialTheme.typography.titleMedium)
-        Text(
-            "Aniyomi extensions aren't supported yet. Add your own videos (MKV, MP4, WebM) in the Library with Add files.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        )
     }
 }

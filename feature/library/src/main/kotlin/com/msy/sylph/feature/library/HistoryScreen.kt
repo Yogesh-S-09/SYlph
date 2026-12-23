@@ -189,7 +189,7 @@ private fun HistoryRow(item: HistoryItem, time: String, onClick: () -> Unit, onC
         Column(Modifier.weight(1f)) {
             Text(item.bookTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "Ch ${item.chapterIndex + 1} · ${item.chapterTitle}",
+                "${if (item.kind == com.msy.sylph.core.model.MediaKind.ANIME || item.kind == com.msy.sylph.core.model.MediaKind.VIDEO) "Ep" else "Ch"} ${item.chapterIndex + 1} · ${item.chapterTitle}",
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

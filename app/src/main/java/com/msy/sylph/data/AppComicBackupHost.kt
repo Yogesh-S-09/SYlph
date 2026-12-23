@@ -21,10 +21,13 @@ import java.io.File
 class AppComicBackupHost(
     private val context: Context,
     private val extensions: TachiyomiExtensions,
+    private val animeExtensions: TachiyomiExtensions? = null,
 ) : ComicBackupHost {
     private val pages by lazy { PageReaderSettings(context) }
 
     override fun sourceName(id: Long): String? = extensions.source(id)?.name
+
+    override fun animeSourceName(id: Long): String? = animeExtensions?.source(id)?.name
 
     override fun readingMode(key: String): Int? {
         if (!pages.hasModeFor(key)) return null
@@ -51,7 +54,15 @@ class AppComicBackupHost(
 
     // Mihon keeps a repository as its base address (index.min.json is read under it).
     // Paperback repositories stay out: Mihon can't read them.
-    override fun repositories(): List<BackupExtensionRepos> = extensions.repositories.value.filterNot { r ->
+    override fun repositories(): List<BackupExtensionRepos> = repositoriesOf(extensions)
+
+    override fun animeRepositories(): List<BackupExtensionRepos> = animeExtensions?.let(::repositoriesOf).orEmpty()
+
+    override suspend fun addRepositories(repos: List<BackupExtensionRepos>): Int = addTo(extensions, repos)
+
+    override suspend fun addAnimeRepositories(repos: List<BackupExtensionRepos>): Int = animeExtensions?.let { addTo(it, repos) } ?: 0
+
+    private fun repositoriesOf(extensions: TachiyomiExtensions): List<BackupExtensionRepos> = extensions.repositories.value.filterNot { r ->
         r.extensions.isNotEmpty() && r.extensions.all { it.pkg.startsWith("paperback.") }
     }.map { r ->
         val base = r.url.trimEnd('/')
@@ -63,7 +74,7 @@ class AppComicBackupHost(
         )
     }
 
-    override suspend fun addRepositories(repos: List<BackupExtensionRepos>): Int {
+    private suspend fun addTo(extensions: TachiyomiExtensions, repos: List<BackupExtensionRepos>): Int {
         val known = extensions.repositories.value.map { it.url }.toSet()
         return repos.count { r ->
             TachiyomiExtensions.normalize(r.baseUrl) !in known && extensions.addRepository(r.baseUrl).isSuccess

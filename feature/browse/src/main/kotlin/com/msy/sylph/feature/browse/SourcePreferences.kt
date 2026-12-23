@@ -9,10 +9,11 @@ import kotlinx.coroutines.flow.update
 /**
  * Browse's own choices, like Mihon's: pinned sources (shown first), the last source used,
  * and how global search and the Migrate tab list sources. Sources are named by [web] and
- * catalogues by [catalogue]. Kept in the "browse" preferences, which backups include.
+ * catalogues by [catalogue]. Kept in the "browse" preferences, which backups include; the
+ * Anime library's Browse keeps its own ("browse-anime").
  */
-class SourcePreferences(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("browse", Context.MODE_PRIVATE)
+class SourcePreferences(context: Context, file: String = "browse") {
+    private val prefs = context.applicationContext.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     private val _pinned = MutableStateFlow(prefs.getStringSet(KEY_PINNED, null).orEmpty().toSet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()

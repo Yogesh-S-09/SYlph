@@ -68,6 +68,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.msy.sylph.core.designsystem.icon.SylphIcons
 import com.msy.sylph.source.tachiyomi.AvailableExtension
+import com.msy.sylph.source.tachiyomi.ExtensionFlavor
 import com.msy.sylph.source.tachiyomi.InstalledExtension
 import com.msy.sylph.source.tachiyomi.TachiyomiExtensions
 import com.msy.sylph.source.tachiyomi.imageHeaders
@@ -166,8 +167,13 @@ internal fun ComicExtensionsTab(
                 item { SectionTitle("Repositories") }
                 item {
                     Text(
-                        "Comics come from Mihon extensions. Add the address of an extension repository you trust " +
-                            "(it ends in index.min.json) or a Paperback 0.8 one (versioning.json), then install the sources you want.",
+                        if (ext.flavor == ExtensionFlavor.ANIYOMI) {
+                            "Anime come from Aniyomi extensions. Add the address of an Aniyomi extension repository you trust " +
+                                "(it ends in index.min.json), then install the sources you want. Episodes play in Sylph's player."
+                        } else {
+                            "Comics come from Mihon extensions. Add the address of an extension repository you trust " +
+                                "(it ends in index.min.json) or a Paperback 0.8 one (versioning.json), then install the sources you want."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -283,7 +289,7 @@ internal fun ComicExtensionsTab(
                         "Paperback sources are scripts that run in Sylph's JavaScript sandbox: they can reach the internet, not your files. " +
                             "Install only sources from repositories you trust, and respect the sites' terms and copyright."
                     } else {
-                        "Mihon extensions are programs that run inside Sylph with its access to the internet and its files. " +
+                        "${ext.flavor.app} extensions are programs that run inside Sylph with its access to the internet and its files. " +
                             "Install only extensions from repositories you trust, and respect the sites' terms and copyright."
                     },
                 )
@@ -421,9 +427,9 @@ internal fun ComicSourcesTab(
         if (sources.isEmpty()) {
             item {
                 Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("No comic sources yet", style = MaterialTheme.typography.titleMedium)
+                    Text(if (ext.flavor == ExtensionFlavor.ANIYOMI) "No anime sources yet" else "No comic sources yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Install Mihon extensions in the Extensions tab.",
+                        "Install ${ext.flavor.app} extensions in the Extensions tab.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -519,7 +525,7 @@ class ComicSourceViewModel(private val novels: TachiyomiNovels, private val sour
 
     private suspend fun fetch(page: Int) {
         val result = runCatching {
-            val s = source ?: novels.catalogue(TachiyomiNovels.sourceKey(sourceId)).also { source = it }
+            val s = source ?: novels.catalogue(novels.keyOf(sourceId)).also { source = it }
             if (filters == null) filters = runCatching { s.getFilterList() }.getOrDefault(FilterList())
             _state.update {
                 it.copy(
@@ -565,7 +571,7 @@ fun ComicSourceScreen(
     /** Opens the source's site in the app's WebView (Cloudflare checks, sign-ins). */
     onWebView: ((url: String, title: String) -> Unit)? = null,
 ) {
-    val vm = viewModel(key = "comics:$sourceId:$latest") { ComicSourceViewModel(novels, sourceId, latest) }
+    val vm = viewModel(key = "comics:${novels.prefix}$sourceId:$latest") { ComicSourceViewModel(novels, sourceId, latest) }
     val state by vm.state.collectAsStateWithLifecycle()
     val site = remember(sourceId) { novels.siteUrl(sourceId) }
     val openSite: (() -> Unit)? = if (onWebView != null && site != null) { { onWebView(site, state.name) } } else null
@@ -648,7 +654,7 @@ fun ComicSourceScreen(
                     itemsIndexed(state.items, key = { _, m -> m.url }) { i, m ->
                         if (i >= state.items.size - 6) LaunchedEffect(state.items.size) { vm.more() }
                         val title = runCatching { m.title }.getOrDefault("")
-                        val inLibrary = WebKeyOf(sourceId, m.url) in libraryKeys
+                        val inLibrary = novels.webKey(sourceId, m.url) in libraryKeys
                         Column(Modifier.clickable { onOpen(m.url, title, m.thumbnail_url) }) {
                             Box {
                                 SourceCover(m.thumbnail_url, title, state.headers, Modifier.fillMaxWidth().aspectRatio(2f / 3f))
@@ -687,9 +693,6 @@ fun ComicSourceScreen(
     }
 }
 
-/** The library key of a series from a Mihon source. */
-@Suppress("FunctionName")
-fun WebKeyOf(sourceId: Long, url: String) = com.msy.sylph.core.data.WebKey.of(TachiyomiNovels.sourceKey(sourceId), url)
 
 // ---------------------------------------------------------------------- a series
 
@@ -713,7 +716,7 @@ fun ComicEntryScreen(
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(attempt) {
         error = null
-        runCatching { web.openBrowsed(TachiyomiNovels.sourceKey(sourceId), url) }
+        runCatching { web.openBrowsed(novels.keyOf(sourceId), url) }
             .onSuccess(onOpenBook)
             .onFailure { error = it.message ?: it.javaClass.simpleName }
     }

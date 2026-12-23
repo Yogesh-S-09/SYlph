@@ -29,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -41,6 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -264,54 +267,47 @@ fun UpdatesScreen(
                             )
                         }
                         for ((bookKey, chapters) in ofDay.groupBy { it.bookKey }) {
-                        val group = "$day|$bookKey"
-                        val open = group in expanded || chapters.size == 1 || chapters.any { id(it) in selection }
-                        val shown = if (open) chapters else chapters.take(1)
-                        for (item in shown) {
-                        item(key = id(item)) {
-                            val isSelected = id(item) in selection
-                            val progress = downloading[item.bookKey]
-                            UpdateRow(
-                                item = item,
-                                selected = isSelected,
-                                downloaded = downloaded[item.bookKey]?.contains(item.chapterIndex) == true,
-                                downloading = progress != null,
-                                onClick = {
-                                    if (selection.isNotEmpty()) selection = if (isSelected) selection - id(item) else selection + id(item)
-                                    else onOpen(item.bookKey, item.chapterIndex)
-                                },
-                                onLongClick = { selection = if (isSelected) selection - id(item) else selection + id(item) },
-                                onCover = { onOpenBook(item.bookKey) },
-                                onDownload = { vm.download(listOf(item)) },
-                                swipeRight = swipeRight,
-                                swipeLeft = swipeLeft,
-                                bookmarked = id(item) in bookmarked,
-                                onSwipe = { action ->
-                                    when (action) {
-                                        ChapterSwipeAction.READ -> vm.setRead(listOf(item), !item.read)
-                                        ChapterSwipeAction.BOOKMARK -> vm.toggleBookmark(item)
-                                        ChapterSwipeAction.DOWNLOAD -> vm.download(listOf(item))
-                                        ChapterSwipeAction.DISABLED -> Unit
-                                    }
-                                },
-                                selecting = selection.isNotEmpty(),
-                            )
-                        }
-                        }
-                        if (chapters.size > 1) {
-                            item(key = "more:$group") {
-                                TextButton(
-                                    onClick = { expanded = if (group in expanded) expanded - group else expanded + group },
-                                    modifier = Modifier.padding(start = 72.dp),
-                                ) {
-                                    Icon(if (open) SylphIcons.ArrowUp else SylphIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        if (open) "Show less" else "${chapters.size - 1} more chapter${if (chapters.size == 2) "" else "s"}",
-                                        modifier = Modifier.padding(start = 6.dp),
+                            val group = "$day|$bookKey"
+                            val open = group in expanded || chapters.any { id(it) in selection }
+                            val shown = if (open) chapters else chapters.take(1)
+                            shown.forEachIndexed { at, entry ->
+                                item(key = id(entry)) {
+                                    val item = entry
+                                    val isSelected = id(item) in selection
+                                    val progress = downloading[item.bookKey]
+                                    UpdateRow(
+                                        item = item,
+                                        selected = isSelected,
+                                        downloaded = downloaded[item.bookKey]?.contains(item.chapterIndex) == true,
+                                        downloading = progress != null,
+                                        onClick = {
+                                            if (selection.isNotEmpty()) selection = if (isSelected) selection - id(item) else selection + id(item)
+                                            else onOpen(item.bookKey, item.chapterIndex)
+                                        },
+                                        onLongClick = { selection = if (isSelected) selection - id(item) else selection + id(item) },
+                                        onCover = { onOpenBook(item.bookKey) },
+                                        onDownload = { vm.download(listOf(item)) },
+                                        swipeRight = swipeRight,
+                                        swipeLeft = swipeLeft,
+                                        bookmarked = id(item) in bookmarked,
+                                        onSwipe = { action ->
+                                            when (action) {
+                                                ChapterSwipeAction.READ -> vm.setRead(listOf(item), !item.read)
+                                                ChapterSwipeAction.BOOKMARK -> vm.toggleBookmark(item)
+                                                ChapterSwipeAction.DOWNLOAD -> vm.download(listOf(item))
+                                                ChapterSwipeAction.DISABLED -> Unit
+                                            }
+                                        },
+                                        selecting = selection.isNotEmpty(),
+                                        // The series' newest chapter of the day leads; the others fold under it.
+                                        folded = if (at == 0) chapters.size - 1 else 0,
+                                        open = open,
+                                        onFold = { expanded = if (group in expanded) expanded - group else expanded + group },
+                                        child = at > 0,
+                                        modifier = Modifier.animateItem(),
                                     )
                                 }
                             }
-                        }
                         }
                     }
                 }
@@ -321,6 +317,8 @@ fun UpdatesScreen(
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 }
+
+private const val READ_ALPHA = 0.38f
 
 private fun id(item: UpdateItem) = "${item.bookKey}#${item.chapterIndex}"
 
@@ -343,9 +341,16 @@ private fun UpdateRow(
     bookmarked: Boolean = false,
     onSwipe: (ChapterSwipeAction) -> Unit = {},
     selecting: Boolean = false,
+    folded: Int = 0,
+    open: Boolean = false,
+    onFold: () -> Unit = {},
+    child: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
-    ChapterSwipe(swipeRight, swipeLeft, read = item.read, bookmarked = bookmarked, enabled = !selecting, onAction = onSwipe) {
-        UpdateRowContent(item, selected, downloaded, downloading, onClick, onLongClick, onCover, onDownload)
+    Box(modifier) {
+        ChapterSwipe(swipeRight, swipeLeft, read = item.read, bookmarked = bookmarked, enabled = !selecting, onAction = onSwipe) {
+            UpdateRowContent(item, selected, downloaded, downloading, onClick, onLongClick, onCover, onDownload, folded, open, onFold, child)
+        }
     }
 }
 
@@ -360,8 +365,14 @@ private fun UpdateRowContent(
     onLongClick: () -> Unit,
     onCover: () -> Unit,
     onDownload: () -> Unit,
+    folded: Int,
+    open: Boolean,
+    onFold: () -> Unit,
+    child: Boolean,
 ) {
+    // As TachiyomiSY: read chapters fade back.
     val faded = item.read && !selected
+    val fade = Modifier.alpha(if (faded) READ_ALPHA else 1f)
     Row(
         Modifier
             .fillMaxWidth()
@@ -369,23 +380,33 @@ private fun UpdateRowContent(
             .background(MaterialTheme.colorScheme.background)
             .background(if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface.copy(alpha = 0f))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select")
-            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            // Folded chapters sit close under their series, joined by one line.
+            .padding(start = 16.dp, end = 8.dp, top = if (child) 0.dp else 6.dp, bottom = if (child) 0.dp else 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BookCover(
-            item.coverPath,
-            item.bookTitle,
-            Modifier.width(48.dp).aspectRatio(1f).combinedClickable(onClick = onCover),
-            corner = 6.dp,
-        )
-        Column(Modifier.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
+        if (child) {
+            // A folded chapter: under its series' row, without the cover and title again.
+            Box(Modifier.width(48.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.width(2.dp).height(48.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            }
+        } else {
+            BookCover(
+                item.coverPath,
                 item.bookTitle,
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (faded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                fade.width(48.dp).aspectRatio(1f).combinedClickable(onClick = onCover),
+                corner = 6.dp,
             )
+        }
+        Column(fade.weight(1f).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (!child) {
+                Text(
+                    item.bookTitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (!item.read) {
                     Box(Modifier.padding(end = 6.dp).size(7.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
@@ -400,15 +421,33 @@ private fun UpdateRowContent(
                 )
             }
         }
+        if (folded > 0) {
+            // The series' other chapters of the day: "+2", opening them below.
+            Surface(
+                onClick = onFold,
+                shape = RoundedCornerShape(50),
+                color = if (open) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.padding(start = 4.dp),
+            ) {
+                Row(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("+$folded", style = MaterialTheme.typography.labelMedium)
+                    Icon(
+                        if (open) SylphIcons.ArrowUp else SylphIcons.ArrowDown,
+                        contentDescription = if (open) "Fold the other chapters" else "Show $folded more chapter${if (folded == 1) "" else "s"}",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
         when {
             downloaded -> Icon(
                 SylphIcons.DownloadDone,
                 contentDescription = "Downloaded",
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(12.dp),
+                modifier = fade.padding(12.dp),
             )
             downloading -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-            else -> IconButton(onClick = onDownload) {
+            else -> IconButton(onClick = onDownload, modifier = fade) {
                 Icon(SylphIcons.Download, contentDescription = "Download ${item.chapterTitle}", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
